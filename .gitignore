@@ -1,0 +1,11 @@
+.env
+.env.*
+venv/
+*.pt
+*.pth
+models/
+data/
+__pycache__/
+.vscode/
+.idea/
+*.log
