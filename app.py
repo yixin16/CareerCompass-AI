@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 import shutil
 import json
+from datetime import datetime
 
 # --- IMPORT CORE MODULES ---
 # Wrap imports in try/except to prevent crash if run from wrong directory
@@ -34,8 +35,15 @@ try:
     from core.interviewer import MockInterviewer
     from core.speech_analyzer import SpeechAnalyzer
     from core.interview_scorer import InterviewScorer
+    from core.market_intelligence import MarketIntelligenceEngine
+    from core.skill_graph import SkillDependencyResolver
+    from core.resume_optimizer import ResumeVersionOptimizer
     from utils.visualizer import ReportVisualizer
     from utils.pdf_generator import create_resume_pdf
+    from utils.market_charts import (
+        plot_skill_demand_bar, plot_skill_frequency_treemap,
+        plot_trend_lines, plot_technology_growth, plot_salary_distribution,
+    )
 except ImportError as e:
     st.error(f"Error importing core modules: {e}")
     st.stop()
@@ -240,11 +248,21 @@ if run_btn:
             profile = safe_json_parse(raw_profile)
             st.session_state['resume_profile'] = profile
             
+            # --- PHASE 1b: VERSION TRACKING ---
+            status.write("📝 Saving resume version...")
+            version_optimizer = ResumeVersionOptimizer()
+            current_version = version_optimizer.create_version(
+                profile, label=f"Resume {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+                resume_text=resume_text
+            )
+            st.session_state['current_version_id'] = current_version['version_id']
+            
             # --- PHASE 2: JOB SEARCH ---
             status.write("🌍 Scouring the web for live jobs...")
             keywords = [k.strip() for k in keywords_input.split(',')]
             scraper = MultiSourceJobScraper()
             jobs = scraper.search_all_sources(keywords, location_input, max_jobs=10)
+            st.session_state['scraped_jobs'] = jobs
             status.write(f"✓ Found {len(jobs)} relevant positions")
             
             # --- PHASE 3: MATCHING ---
@@ -258,6 +276,11 @@ if run_btn:
                 
                 matches.sort(key=lambda x: x.get('overall_score', 0), reverse=True)
                 st.session_state['matches'] = matches
+                
+                # Score the resume version
+                version_optimizer.score_version(
+                    st.session_state.get('current_version_id', ''), matches
+                )
                 
                 # --- PHASE 4: GAP ANALYSIS & ROADMAP ---
                 status.write("🎓 Identifying skill gaps & building roadmap...")
@@ -273,6 +296,40 @@ if run_btn:
                             resume_profile=profile
                         )
                 st.session_state['roadmap'] = roadmap
+                
+                # --- PHASE 5: MARKET INTELLIGENCE ---
+                status.write("📈 Computing market intelligence...")
+                market_engine = MarketIntelligenceEngine()
+                snapshot = market_engine.generate_market_snapshot(jobs, keywords, location_input)
+                st.session_state['market_snapshot'] = snapshot
+                
+                # Load historical for trends
+                historical = market_engine.load_historical_snapshots(keywords, location_input)
+                st.session_state['market_history'] = historical
+                
+                # --- PHASE 6: SKILL DEPENDENCY CHAIN ---
+                status.write("🗺️ Building skill dependency graph...")
+                skill_resolver = SkillDependencyResolver()
+                known_skills = []
+                for cat_skills in profile.get('skills_by_category', {}).values():
+                    if isinstance(cat_skills, list):
+                        for s in cat_skills:
+                            if isinstance(s, dict):
+                                known_skills.append(s.get('skill', str(s)))
+                            else:
+                                known_skills.append(str(s))
+                
+                gap_severity_map = {}
+                for g in gaps.get('detailed_analysis', []):
+                    if isinstance(g, dict):
+                        gap_severity_map[g.get('skill', '')] = g.get('severity_score', 0)
+                
+                dependency_chain = skill_resolver.build_dependency_chain(
+                    missing_skills=skills_to_learn,
+                    known_skills=known_skills,
+                    gap_severity=gap_severity_map,
+                )
+                st.session_state['dependency_chain'] = dependency_chain
                 
                 # --- VISUALS ---
                 status.write("📊 Generating charts...")
@@ -453,12 +510,15 @@ if st.session_state['analysis_complete']:
     st.markdown("###")  # Spacer
 
     # Tabs
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
         "📊 Market Analysis", 
         "💼 Job Matches", 
         "🎓 Learning Roadmap", 
         "✍️ AI Cover Letter",
-        "🎤 Mock Interview"
+        "🎤 Mock Interview",
+        "📈 Market Intelligence",
+        "🗺️ Skill Graph",
+        "🧪 Resume Lab",
     ])
     
     # === TAB 1: PROFILE ===
@@ -1291,5 +1351,268 @@ if st.session_state['analysis_complete']:
                         
                         st.rerun()
                     
+    # === TAB 6: MARKET INTELLIGENCE ===
+    with tab6:
+        st.header("📈 Job Market Intelligence")
+        st.caption("Real-time skill demand analysis with historical trend tracking")
+        
+        snapshot = st.session_state.get('market_snapshot', {})
+        historical = st.session_state.get('market_history', [])
+        
+        if snapshot:
+            # Summary metrics
+            mi_col1, mi_col2, mi_col3, mi_col4 = st.columns(4)
+            with mi_col1:
+                st.metric("Jobs Analysed", snapshot.get('total_jobs', 0))
+            with mi_col2:
+                st.metric("Skills Detected", len(snapshot.get('skill_frequency', {})))
+            with mi_col3:
+                salary = snapshot.get('salary_signals', {})
+                if salary.get('mentions', 0) > 0:
+                    st.metric("Median Salary", f"{salary['currency']} {salary['median']:,}")
+                else:
+                    st.metric("Salary Data", "No data")
+            with mi_col4:
+                st.metric("Snapshots Saved", len(historical))
+            
+            st.divider()
+            
+            # Skill Demand Ranking
+            demand_ranking = snapshot.get('demand_ranking', [])
+            if demand_ranking:
+                st.plotly_chart(
+                    plot_skill_demand_bar(demand_ranking, top_n=20),
+                    use_container_width=True
+                )
+            
+            # Two-column layout: Treemap + Salary
+            mi_left, mi_right = st.columns(2)
+            with mi_left:
+                freq = snapshot.get('skill_frequency', {})
+                if freq:
+                    st.plotly_chart(
+                        plot_skill_frequency_treemap(freq),
+                        use_container_width=True
+                    )
+            with mi_right:
+                salary_data = snapshot.get('salary_signals', {})
+                st.plotly_chart(
+                    plot_salary_distribution(salary_data),
+                    use_container_width=True
+                )
+            
+            st.divider()
+            
+            # Trend Analysis (requires ≥2 snapshots)
+            if len(historical) >= 2:
+                st.subheader("📈 Historical Trends")
+                
+                market_engine = MarketIntelligenceEngine()
+                ts_df = market_engine.analyze_time_series(historical)
+                
+                if ts_df is not None:
+                    st.plotly_chart(
+                        plot_trend_lines(ts_df),
+                        use_container_width=True
+                    )
+                
+                # Technology growth
+                prev_snapshot = historical[-2]
+                current_freq = snapshot.get('skill_frequency', {})
+                prev_freq = prev_snapshot.get('skill_frequency', {})
+                trends = market_engine.detect_technology_trends(current_freq, prev_freq)
+                
+                if trends:
+                    st.plotly_chart(
+                        plot_technology_growth(trends),
+                        use_container_width=True
+                    )
+            else:
+                st.info("📊 Run analysis multiple times to unlock trend tracking. Each run saves a market snapshot.")
+        else:
+            st.info("Run analysis first to generate market intelligence data.")
+    
+    # === TAB 7: SKILL DEPENDENCY GRAPH ===
+    with tab7:
+        st.header("🗺️ Skill Dependency Graph")
+        st.caption("Knowledge-graph-style learning path with prerequisite chains and time estimates")
+        
+        dependency_chain = st.session_state.get('dependency_chain', {})
+        
+        if dependency_chain and dependency_chain.get('learning_path'):
+            # Summary metrics
+            sg_col1, sg_col2, sg_col3, sg_col4 = st.columns(4)
+            with sg_col1:
+                st.metric("Skills to Learn", len(dependency_chain['learning_path']))
+            with sg_col2:
+                st.metric("Total Hours", f"{dependency_chain['total_hours']}h")
+            with sg_col3:
+                st.metric("Estimated Time", f"{dependency_chain['total_months']} months")
+            with sg_col4:
+                priority_sum = dependency_chain.get('priority_summary', {})
+                critical = priority_sum.get('Critical', 0)
+                st.metric("Critical Skills", critical)
+            
+            st.divider()
+            
+            # Mermaid dependency graph
+            mermaid_code = dependency_chain.get('mermaid_graph', '')
+            if mermaid_code:
+                st.subheader("📊 Dependency Visualisation")
+                st.markdown(f"```mermaid\n{mermaid_code}\n```")
+            
+            st.divider()
+            
+            # Ordered learning path
+            st.subheader("📋 Ordered Learning Path")
+            st.markdown("*Skills are sorted so prerequisites come first. Learn them in this order.*")
+            
+            for i, node in enumerate(dependency_chain['learning_path'], 1):
+                priority = node['priority']
+                priority_icons = {"Critical": "🔴", "High": "🟡", "Medium": "🟢"}
+                icon = priority_icons.get(priority, "⚪")
+                
+                with st.expander(
+                    f"{icon} {i}. {node['skill']} — {node['estimated_hours']}h · {node['difficulty']} · {priority}",
+                    expanded=(priority == "Critical")
+                ):
+                    sc1, sc2 = st.columns([2, 1])
+                    with sc1:
+                        st.markdown(f"**Category:** {node['category']}")
+                        st.markdown(f"**Estimated Time:** {node['estimated_hours']} hours")
+                        st.markdown(f"**Difficulty:** {node['difficulty']}")
+                        
+                        # Prerequisites status
+                        if node['prerequisites_met']:
+                            st.success(f"✅ Prerequisites met: {', '.join(node['prerequisites_met'])}")
+                        if node['prerequisites_missing']:
+                            st.warning(f"❌ Prerequisites missing: {', '.join(node['prerequisites_missing'])}")
+                        if not node['prerequisites_all']:
+                            st.info("No prerequisites — you can start immediately!")
+                    
+                    with sc2:
+                        if node.get('severity_score', 0) > 0:
+                            st.metric("Gap Severity", f"{node['severity_score']:.1f}")
+                        st.metric("Priority Score", f"{node.get('priority_score', 0):.1f}")
+        else:
+            st.info("Run analysis first to generate the skill dependency graph.")
+    
+    # === TAB 8: RESUME LAB ===
+    with tab8:
+        st.header("🧪 Resume Lab")
+        st.caption("Track and compare multiple resume versions — A/B experimentation for your career")
+        
+        optimizer = ResumeVersionOptimizer()
+        versions = optimizer.get_version_history()
+        
+        if versions:
+            # Best version badge
+            best = optimizer.get_best_version()
+            if best:
+                st.success(f"🏆 **Best Performing Version:** {best['label']} — Avg Match: {best['scores']['avg_match']:.1%}")
+            
+            st.divider()
+            
+            # Score trend chart
+            trend_data = optimizer.get_score_trend()
+            if len(trend_data) >= 2:
+                st.subheader("📈 Match Score Trend Across Versions")
+                import plotly.graph_objects as go
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(
+                    x=[t['label'] for t in trend_data],
+                    y=[t['avg_match'] * 100 for t in trend_data],
+                    mode='lines+markers+text',
+                    text=[f"{t['avg_match']:.0%}" for t in trend_data],
+                    textposition='top center',
+                    line=dict(color='#6366f1', width=3),
+                    marker=dict(size=10),
+                ))
+                fig.update_layout(
+                    yaxis_title="Avg Match Score (%)",
+                    template="plotly_dark",
+                    height=300,
+                    margin=dict(t=20, b=40),
+                )
+                st.plotly_chart(fig, use_container_width=True)
+            
+            st.divider()
+            
+            # Version history table
+            st.subheader("📋 Version History")
+            version_data = []
+            for v in reversed(versions):
+                scores = v.get('scores', {})
+                is_best = best and v['version_id'] == best['version_id']
+                version_data.append({
+                    "🏆": "🏆" if is_best else "",
+                    "Version": v['label'],
+                    "Date": v['timestamp'][:16].replace('T', ' '),
+                    "Skills": v.get('skill_count', 0),
+                    "Avg Match": f"{scores.get('avg_match', 0):.0%}",
+                    "Excellent": scores.get('excellent_count', 0),
+                    "Strong": scores.get('strong_count', 0),
+                    "Jobs": scores.get('total_jobs', 0),
+                })
+            
+            st.dataframe(pd.DataFrame(version_data), use_container_width=True, hide_index=True)
+            
+            st.divider()
+            
+            # A/B Comparison
+            if len(versions) >= 2:
+                st.subheader("🔬 A/B Version Comparison")
+                
+                version_labels = {v['label']: v['version_id'] for v in versions}
+                ab_col1, ab_col2 = st.columns(2)
+                
+                with ab_col1:
+                    label_a = st.selectbox("Version A:", list(version_labels.keys()), index=0)
+                with ab_col2:
+                    default_b = min(1, len(version_labels) - 1)
+                    label_b = st.selectbox("Version B:", list(version_labels.keys()), index=default_b)
+                
+                if label_a != label_b:
+                    comparison = optimizer.compare_versions(
+                        version_labels[label_a], version_labels[label_b]
+                    )
+                    
+                    if 'error' not in comparison:
+                        deltas = comparison['deltas']
+                        
+                        cmp_col1, cmp_col2, cmp_col3 = st.columns(3)
+                        with cmp_col1:
+                            delta_val = deltas['avg_match']
+                            st.metric(
+                                "Avg Match Δ",
+                                f"{comparison['version_b']['scores']['avg_match']:.1%}",
+                                delta=f"{delta_val:+.1%}"
+                            )
+                        with cmp_col2:
+                            st.metric(
+                                "Excellent Matches Δ",
+                                comparison['version_b']['scores']['excellent_count'],
+                                delta=deltas['excellent_count']
+                            )
+                        with cmp_col3:
+                            st.metric(
+                                "Skills Δ",
+                                comparison['version_b'].get('skill_count', 0),
+                                delta=deltas['skill_count']
+                            )
+                        
+                        # Winner announcement
+                        imp = comparison.get('improvement_pct', 0)
+                        if imp > 0:
+                            st.success(f"📈 **{label_b}** outperforms {label_a} by **{imp:.1f}%**")
+                        elif imp < 0:
+                            st.warning(f"📉 **{label_a}** outperforms {label_b} by **{abs(imp):.1f}%**")
+                        else:
+                            st.info("🤝 Both versions perform equally.")
+                else:
+                    st.warning("Please select two different versions to compare.")
+        else:
+            st.info("No resume versions recorded yet. Run an analysis to create your first version!")
+
 elif not uploaded_file:
     pass

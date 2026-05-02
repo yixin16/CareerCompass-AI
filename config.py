@@ -14,8 +14,16 @@ RESUME_DIR = BASE_DIR / "sample_data" / "resumes"
 OUTPUT_DIR = BASE_DIR / "output"
 LOG_DIR = BASE_DIR / "logs"
 
+# Market Intelligence
+MARKET_SNAPSHOTS_DIR = BASE_DIR / "data" / "market_snapshots"
+
+# Resume Version Optimizer
+RESUME_VERSIONS_FILE = DATA_DIR / "resume_versions.json"
+MAX_RESUME_VERSIONS = 20
+MAX_HISTORICAL_SNAPSHOTS = 50
+
 # Create directories if they don't exist
-for directory in [DATA_DIR, RESUME_DIR, OUTPUT_DIR, LOG_DIR]:
+for directory in [DATA_DIR, RESUME_DIR, OUTPUT_DIR, LOG_DIR, MARKET_SNAPSHOTS_DIR]:
     directory.mkdir(parents=True, exist_ok=True)
 
 # ==========================================
