@@ -5,7 +5,7 @@ generates candidate profile summary, and provides actionable insights.
 """
 
 import re
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Tuple
 from datetime import datetime
 from collections import Counter
 from utils.logger import logger
@@ -47,6 +47,7 @@ class UltraIntelligentResumeAnalyzer:
         # 1. Candidate Extraction (Heuristics)
         pattern = r'\b[A-Z][a-zA-Z0-9]*\+?\+?#?(?:\s[A-Z][a-zA-Z0-9]*\+?)*\b|\b\.NET\b|\bNode\.js\b|\bReact\.js\b|\bVue\.js\b'
         raw_candidates = set(re.findall(pattern, text))
+        known_skill_candidates = self.ai.extract_known_skills(text)
         
         stopwords = {
             "The", "A", "An", "In", "On", "To", "For", "Of", "And", "With", "By", "At", "From",
@@ -66,7 +67,15 @@ class UltraIntelligentResumeAnalyzer:
             if len(c_clean) > 1 and c_clean not in stopwords and not c_clean.isdigit():
                 clean_candidates.append(c_clean)
         
-        candidate_list = list(set(clean_candidates))[:200]
+        candidate_list = []
+        seen_candidates = set()
+        for candidate in known_skill_candidates + clean_candidates:
+            key = candidate.lower()
+            if key not in seen_candidates:
+                candidate_list.append(candidate)
+                seen_candidates.add(key)
+            if len(candidate_list) >= 250:
+                break
         
         # 2. BATCH Validation
         valid_skill_names = self.ai.batch_filter_skills(candidate_list, threshold=0.40)
@@ -141,13 +150,14 @@ class UltraIntelligentResumeAnalyzer:
             
             return final_score, level
             
-        except:
+        except Exception:
             return 0.75, "Intermediate"
 
     def _extract_contact_info(self, text: str) -> Dict:
         """Enhanced contact extraction with validation."""
         email = re.search(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', text)
         phone = re.search(r'(?:\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}', text)
+        name = self._extract_candidate_name(text)
         
         # Enhanced link extraction
         linkedin = re.search(r'(?:https?://)?(?:www\.)?linkedin\.com/in/([a-zA-Z0-9_-]+)', text)
@@ -163,26 +173,51 @@ class UltraIntelligentResumeAnalyzer:
             links.append({'type': 'Portfolio', 'url': portfolio.group(0)})
         
         return {
+            'name': name,
             'email': email.group(0) if email else None,
             'phone': phone.group(0) if phone else None,
             'links': links,
             'has_digital_presence': len(links) > 0
         }
 
+    def _extract_candidate_name(self, text: str) -> str:
+        """Best-effort candidate name extraction from the first few resume lines."""
+        for line in text.splitlines()[:8]:
+            candidate = line.strip()
+            if not candidate or len(candidate) > 60:
+                continue
+            if any(token in candidate.lower() for token in ["@", "http", "linkedin", "github", "resume", "curriculum"]):
+                continue
+            if re.fullmatch(r"[A-Z][A-Za-z'.-]+(?:\s+[A-Z][A-Za-z'.-]+){1,3}", candidate):
+                return candidate
+        return "Candidate"
+
     def _calculate_experience_robust(self, text: str) -> Dict:
         """Enhanced experience calculation with gap detection."""
-        years = re.findall(r'\b(19|20)\d{2}\b', text)
-        years = [int(y) for y in years]
         current_year = datetime.now().year
         total_years = 0
-        
+
+        intervals = self._extract_experience_intervals(text, current_year)
+        if intervals:
+            merged = []
+            for start, end in sorted(intervals):
+                if not merged or start > merged[-1][1]:
+                    merged.append([start, end])
+                else:
+                    merged[-1][1] = max(merged[-1][1], end)
+
+            total_years = round(sum(end - start for start, end in merged), 1)
+
+        years = re.findall(r'\b(?:19|20)\d{2}\b', text)
+        years = [int(y) for y in years]
+
         if years:
             min_year = min(years)
             max_year = max(years)
             if re.search(r'\b(Present|Current|Now)\b', text, re.IGNORECASE):
                 max_year = current_year
             span = max_year - min_year
-            if 0 < span < 40:
+            if total_years == 0 and 0 < span < 40:
                 total_years = span
         
         # Fallback: Extract explicit year mentions
@@ -212,6 +247,29 @@ class UltraIntelligentResumeAnalyzer:
             'seniority_level': seniority,
             'career_stage': self._determine_career_stage(total_years)
         }
+
+    def _extract_experience_intervals(self, text: str, current_year: int) -> List[Tuple[int, int]]:
+        """Extract year ranges such as 'Jan 2020 - Present' or '2019 to 2022'."""
+        month = r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*'
+        year = r'(?:19|20)\d{2}'
+        present = r'(?:Present|Current|Now)'
+        token = rf'(?:{month}\s+)?(?:{year}|{present})'
+        pattern = rf'\b(?P<start>{token})\s*(?:-|–|—|to)\s*(?P<end>{token})\b'
+
+        intervals = []
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            start_year = self._year_from_token(match.group('start'), current_year)
+            end_year = self._year_from_token(match.group('end'), current_year)
+            if start_year and end_year and start_year <= end_year and (end_year - start_year) < 40:
+                intervals.append((start_year, end_year))
+        return intervals
+
+    @staticmethod
+    def _year_from_token(token: str, current_year: int) -> int:
+        if re.search(r'\b(Present|Current|Now)\b', token, re.IGNORECASE):
+            return current_year
+        match = re.search(r'\b(?:19|20)\d{2}\b', token)
+        return int(match.group(0)) if match else 0
 
     def _determine_career_stage(self, years: int) -> str:
         """Categorize career stage for better insights."""

@@ -19,6 +19,7 @@ from pathlib import Path
 import shutil
 import json
 from datetime import datetime
+from config import TEMP_UPLOADS_DIR
 
 # --- IMPORT CORE MODULES ---
 # Wrap imports in try/except to prevent crash if run from wrong directory
@@ -38,6 +39,7 @@ try:
     from core.market_intelligence import MarketIntelligenceEngine
     from core.skill_graph import SkillDependencyResolver
     from core.resume_optimizer import ResumeVersionOptimizer
+    from core.pipeline import CareerAnalysisPipeline
     from utils.visualizer import ReportVisualizer
     from utils.pdf_generator import create_resume_pdf
     from utils.market_charts import (
@@ -141,9 +143,9 @@ def safe_json_parse(data):
 
 def save_uploaded_file(uploadedfile):
     """Helper to save uploaded file to disk so parser can read it."""
-    temp_dir = Path("temp_uploads")
+    temp_dir = TEMP_UPLOADS_DIR
     temp_dir.mkdir(exist_ok=True)
-    file_path = temp_dir / uploadedfile.name
+    file_path = temp_dir / Path(uploadedfile.name).name
     with open(file_path, "wb") as f:
         f.write(uploadedfile.getbuffer())
     return file_path
@@ -233,114 +235,32 @@ if run_btn:
         
         # --- PROCESSING STATUS ---
         with st.status("🚀 Starting Career Analysis...", expanded=True) as status:
-            
-            # --- PHASE 1: RESUME ANALYSIS ---
-            status.write("📄 Reading file and parsing text...")
             file_path = save_uploaded_file(uploaded_file)
-            resume_text = ResumeParser.extract_text(file_path)
-            st.session_state['resume_text'] = resume_text
-            
-            status.write("🧠 AI analyzing skills & experience...")
-            analyzer = UltraIntelligentResumeAnalyzer()
-            # Get Raw Result
-            raw_profile = analyzer.analyze_resume(resume_text)
-            # FIX 1: SAFE PARSE TO DICT
-            profile = safe_json_parse(raw_profile)
-            st.session_state['resume_profile'] = profile
-            
-            # --- PHASE 1b: VERSION TRACKING ---
-            status.write("📝 Saving resume version...")
-            version_optimizer = ResumeVersionOptimizer()
-            current_version = version_optimizer.create_version(
-                profile, label=f"Resume {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-                resume_text=resume_text
-            )
-            st.session_state['current_version_id'] = current_version['version_id']
-            
-            # --- PHASE 2: JOB SEARCH ---
-            status.write("🌍 Scouring the web for live jobs...")
             keywords = [k.strip() for k in keywords_input.split(',')]
-            scraper = MultiSourceJobScraper()
-            jobs = scraper.search_all_sources(keywords, location_input, max_jobs=10)
-            st.session_state['scraped_jobs'] = jobs
-            status.write(f"✓ Found {len(jobs)} relevant positions")
-            
-            # --- PHASE 3: MATCHING ---
-            if len(jobs) > 0:
-                status.write("🤝 calculating match scores...")
-                matcher = IntelligentJobMatcher()
-                matches = []
-                for job in jobs:
-                    res = matcher.match_with_intelligent_insights(profile, job)
-                    matches.append(res)
-                
-                matches.sort(key=lambda x: x.get('overall_score', 0), reverse=True)
-                st.session_state['matches'] = matches
-                
-                # Score the resume version
-                version_optimizer.score_version(
-                    st.session_state.get('current_version_id', ''), matches
-                )
-                
-                # --- PHASE 4: GAP ANALYSIS & ROADMAP ---
-                status.write("🎓 Identifying skill gaps & building roadmap...")
-                gap_analyzer = SkillGapAnalyzer()
-                gaps = gap_analyzer.analyze_gaps(profile, matches)
-                
-                # Select top gaps
-                skills_to_learn = gaps.get('critical_gaps', [])[:5] + gaps.get('medium_priority_gaps', [])[:3]
-                
-                roadmap_gen = LearningRoadmapGenerator()
-                roadmap = roadmap_gen.create_personalized_roadmap(
-                            missing_skills=skills_to_learn, 
-                            resume_profile=profile
-                        )
-                st.session_state['roadmap'] = roadmap
-                
-                # --- PHASE 5: MARKET INTELLIGENCE ---
-                status.write("📈 Computing market intelligence...")
-                market_engine = MarketIntelligenceEngine()
-                snapshot = market_engine.generate_market_snapshot(jobs, keywords, location_input)
-                st.session_state['market_snapshot'] = snapshot
-                
-                # Load historical for trends
-                historical = market_engine.load_historical_snapshots(keywords, location_input)
-                st.session_state['market_history'] = historical
-                
-                # --- PHASE 6: SKILL DEPENDENCY CHAIN ---
-                status.write("🗺️ Building skill dependency graph...")
-                skill_resolver = SkillDependencyResolver()
-                known_skills = []
-                for cat_skills in profile.get('skills_by_category', {}).values():
-                    if isinstance(cat_skills, list):
-                        for s in cat_skills:
-                            if isinstance(s, dict):
-                                known_skills.append(s.get('skill', str(s)))
-                            else:
-                                known_skills.append(str(s))
-                
-                gap_severity_map = {}
-                for g in gaps.get('detailed_analysis', []):
-                    if isinstance(g, dict):
-                        gap_severity_map[g.get('skill', '')] = g.get('severity_score', 0)
-                
-                dependency_chain = skill_resolver.build_dependency_chain(
-                    missing_skills=skills_to_learn,
-                    known_skills=known_skills,
-                    gap_severity=gap_severity_map,
-                )
-                st.session_state['dependency_chain'] = dependency_chain
-                
-                # --- VISUALS ---
-                status.write("📊 Generating charts...")
-                vis = ReportVisualizer(Path("output"))
-                Path("output").mkdir(exist_ok=True)
-                
-                skills_cat = profile.get('skills_by_category', {})
-                if skills_cat:
-                    vis.generate_skill_radar(skills_cat)
-                vis.generate_market_wordcloud(jobs)
-                
+
+            pipeline = CareerAnalysisPipeline()
+            result = pipeline.run_resume_market_analysis(
+                resume_path=file_path,
+                keywords=keywords,
+                location=location_input,
+                max_jobs=10,
+                api_key=groq_key if groq_key else os.environ.get("GROQ_API_KEY"),
+                progress=status.write,
+            )
+
+            st.session_state['resume_text'] = result['resume_text']
+            st.session_state['resume_profile'] = safe_json_parse(result['profile'])
+            st.session_state['current_version_id'] = result['current_version']['version_id']
+            st.session_state['scraped_jobs'] = result['jobs']
+            st.session_state['matches'] = result['matches']
+            st.session_state['roadmap'] = result['roadmap']
+            st.session_state['market_snapshot'] = result['market_snapshot']
+            st.session_state['market_history'] = result['market_history']
+            st.session_state['dependency_chain'] = result['dependency_chain']
+
+            status.write(f"✓ Found {len(result['jobs'])} relevant positions")
+
+            if len(result['jobs']) > 0:
                 status.update(label="✅ Analysis Complete!", state="complete", expanded=False)
                 st.session_state['analysis_complete'] = True
             else:

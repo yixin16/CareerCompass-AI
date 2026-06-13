@@ -8,12 +8,12 @@ import re
 from typing import Dict, List, Any
 from core.semantic_matcher import SemanticMatcher
 from utils.logger import logger
+from config import MATCHING_WEIGHTS
 
 class IntelligentJobMatcher:
     def __init__(self):
         self.ai = SemanticMatcher()
-        # Weights for the final score
-        self.weights = {'skills': 0.8, 'experience': 0.2}
+        self.weights = MATCHING_WEIGHTS
 
     def extract_job_requirements(self, job_desc: str, job_title: str) -> Dict:
         """
@@ -22,6 +22,7 @@ class IntelligentJobMatcher:
         """
         # 1. Extract potential technical nouns (Heuristic Regex)
         # We look for Capitalized words or special tech terms like C++, .NET
+        known_candidates = self.ai.extract_known_skills(f"{job_title} {job_desc}")
         candidates = set(re.findall(
             r'\b[A-Z][a-zA-Z0-9+#]*\b|\b\.NET\b|\bNode\.js\b', 
             job_desc
@@ -41,19 +42,29 @@ class IntelligentJobMatcher:
             c for c in candidates 
             if len(c) > 1 and c not in stopwords and not c.isdigit()
         ]
+        all_candidates = known_candidates + filtered_candidates
         
         # 2. AI VALIDATION (The Fix: Using Batch Processing)
         # Instead of calling .is_technical_skill() in a loop, we filter all at once.
-        if filtered_candidates:
+        if all_candidates:
             required_skills = self.ai.batch_filter_skills(
-                filtered_candidates, 
+                all_candidates,
                 threshold=0.45
             )
         else:
             required_skills = []
+
+        # Preserve order while removing duplicates.
+        deduped_required = []
+        seen = set()
+        for skill in required_skills:
+            key = skill.lower()
+            if key not in seen:
+                deduped_required.append(skill)
+                seen.add(key)
                 
         return {
-            'required_skills': required_skills,
+            'required_skills': deduped_required,
             'job_title_features': job_title.lower().split()
         }
 
@@ -85,9 +96,14 @@ class IntelligentJobMatcher:
             for s in skills:
                 # Handle both dict format and string format
                 if isinstance(s, dict):
-                    resume_skill_list.append(s.get('skill', ''))
+                    skill_name = s.get('skill', '')
                 else:
-                    resume_skill_list.append(str(s))
+                    skill_name = str(s)
+
+                canonical = self.ai.normalize_skill(skill_name) or skill_name
+                if canonical:
+                    resume_skill_list.append(canonical)
+        resume_skill_list = list(dict.fromkeys(resume_skill_list))
         
         matched = []
         missing = []
@@ -235,7 +251,11 @@ class IntelligentJobMatcher:
         title_sim = self.ai.get_similarity(job_title, candidate_title_proxy)
         
         # 5. Final Weighted Score
-        final_score = (skill_res['score'] * 0.6) + (title_sim * 0.2) + (exp_res['score'] * 0.2)
+        final_score = (
+            skill_res['score'] * self.weights.get('skills', 0.60)
+            + title_sim * self.weights.get('title', 0.20)
+            + exp_res['score'] * self.weights.get('experience', 0.20)
+        )
         
         # 6. Determine Match Quality & Priority
         if final_score >= 0.8:
@@ -271,6 +291,15 @@ class IntelligentJobMatcher:
             'recommendation': recommendation,
             'skill_match': skill_res,
             'experience_match': exp_res,
+            'title_match': {
+                'score': round(title_sim, 3),
+                'candidate_title_proxy': candidate_title_proxy,
+            },
+            'score_breakdown': {
+                'skills': round(skill_res['score'] * self.weights.get('skills', 0.60), 3),
+                'title': round(title_sim * self.weights.get('title', 0.20), 3),
+                'experience': round(exp_res['score'] * self.weights.get('experience', 0.20), 3),
+            },
             'insights': insights,
             'action_items': action_items,
             # IMPORTANT: Pass raw data for the Resume Tailor feature

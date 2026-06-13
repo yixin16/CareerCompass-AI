@@ -95,9 +95,17 @@ class MarketIntelligenceEngine:
             desc = job.get("description", "") + " " + job.get("title", "")
             desc_lower = desc.lower()
 
+            known_skills = []
+            if self.matcher:
+                known_skills = self.matcher.extract_known_skills(desc)
+                for skill in known_skills:
+                    skill_counter[skill] += 1
+
             # Extract candidate skill tokens
             tokens = set(re.findall(r'\b[A-Z][a-zA-Z+#.]+(?:\s[A-Z][a-zA-Z]+)?\b', desc))
             tokens.update(re.findall(r'\b[a-z]+(?:[._-][a-z]+)+\b', desc_lower))  # e.g. scikit-learn
+            known_keys = {skill.lower() for skill in known_skills}
+            tokens = {token for token in tokens if token.lower() not in known_keys}
 
             # Validate via semantic matcher if available
             if self.matcher:

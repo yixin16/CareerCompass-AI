@@ -6,6 +6,7 @@ import uuid
 import sys
 import nest_asyncio
 from gtts import gTTS 
+from config import AUDIO_DIR
 
 # 1. Apply Nested Async Fix
 nest_asyncio.apply()
@@ -472,7 +473,8 @@ Now, analyze the conversation history and generate the NEXT question that:
         """
         Generates audio with validation.
         """
-        filename = f"audio_{uuid.uuid4().hex[:8]}.mp3"
+        AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        filename = str(AUDIO_DIR / f"audio_{uuid.uuid4().hex[:8]}.mp3")
         
         # Try EdgeTTS first
         try:

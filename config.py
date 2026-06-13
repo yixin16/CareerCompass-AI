@@ -13,6 +13,9 @@ DATA_DIR = BASE_DIR / "data"
 RESUME_DIR = BASE_DIR / "sample_data" / "resumes"
 OUTPUT_DIR = BASE_DIR / "output"
 LOG_DIR = BASE_DIR / "logs"
+RUNTIME_DIR = BASE_DIR / "runtime"
+TEMP_UPLOADS_DIR = RUNTIME_DIR / "temp_uploads"
+AUDIO_DIR = RUNTIME_DIR / "audio"
 
 # Market Intelligence
 MARKET_SNAPSHOTS_DIR = BASE_DIR / "data" / "market_snapshots"
@@ -23,7 +26,16 @@ MAX_RESUME_VERSIONS = 20
 MAX_HISTORICAL_SNAPSHOTS = 50
 
 # Create directories if they don't exist
-for directory in [DATA_DIR, RESUME_DIR, OUTPUT_DIR, LOG_DIR, MARKET_SNAPSHOTS_DIR]:
+for directory in [
+    DATA_DIR,
+    RESUME_DIR,
+    OUTPUT_DIR,
+    LOG_DIR,
+    RUNTIME_DIR,
+    TEMP_UPLOADS_DIR,
+    AUDIO_DIR,
+    MARKET_SNAPSHOTS_DIR,
+]:
     directory.mkdir(parents=True, exist_ok=True)
 
 # ==========================================
@@ -58,10 +70,9 @@ USER_AGENT = (
 # ==========================================
 # Weights for the overall match score
 MATCHING_WEIGHTS = {
-    'skills': 0.50,      # 50% weight on skills
-    'experience': 0.30,  # 30% weight on experience
-    'education': 0.10,   # 10% weight on education
-    'industry': 0.10     # 10% weight on industry
+    'skills': 0.60,      # 60% weight on skill coverage
+    'title': 0.20,       # 20% weight on semantic title alignment
+    'experience': 0.20,  # 20% weight on experience requirements
 }
 
 # Weights for different skill categories in resume analysis

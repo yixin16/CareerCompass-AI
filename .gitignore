@@ -4,8 +4,16 @@ venv/
 *.pt
 *.pth
 models/
-data/
+data/resume_versions.json
+data/market_snapshots/
 __pycache__/
+.pytest_cache/
 .vscode/
 .idea/
 *.log
+logs/
+output/
+temp_uploads/
+runtime/
+audio_*.mp3
+*.pyc
