@@ -20,54 +20,59 @@
 
 ## Project Snapshot
 
-CareerCompass AI is a local-first Streamlit platform that turns a resume into a market-aware career plan. It parses a candidate profile, scans job listings, ranks job fit with taxonomy-first semantic matching, identifies skill gaps, builds a learning roadmap, generates tailored application documents, and runs voice-based mock interviews with scoring.
+CareerCompass AI is a local-first Streamlit platform that turns a resume into a market-aware career plan. It parses a candidate's profile, scans live job listings, ranks job fit through taxonomy-first semantic matching, surfaces skill gaps, builds a learning roadmap, generates tailored application documents, and runs voice-based mock interviews with scoring — all in one workflow.
 
-**Project status:** Portfolio-ready local AI application. Core workflow is orchestrated through `core/pipeline.py`; LLM features use Groq, skill intelligence uses `sentence-transformers`, and agentic document generation uses LangGraph/LangChain.
+**Project status:** Portfolio-ready local AI application. The core workflow is orchestrated through `core/pipeline.py`; LLM features run on Groq, skill intelligence runs on `sentence-transformers`, and agentic document generation runs on LangGraph/LangChain.
 
 ## What It Does
 
 | Capability | User Outcome |
 |---|---|
 | Resume intelligence | Extracts contact info, validated skills, proficiency signals, achievements, seniority, and recommendations. |
-| Market scan | Searches public job sources and falls back to synthetic templates when scraping returns no jobs. |
-| Semantic job matching | Scores roles using skills, title similarity, and experience fit with transparent score breakdowns. |
-| Gap analysis | Clusters missing skills, weights them by market frequency and domain, and prioritizes what to learn next. |
+| Market scan | Validates full schema.org postings, retains blocked pages as labelled partial snippets, and clearly labels fallback demo data. |
+| Semantic job matching | Scores roles using skills, title similarity, and experience fit, with transparent score breakdowns. |
+| Gap analysis | Clusters missing skills and weights them by market frequency and domain to prioritize what to learn next. |
 | Learning roadmap | Converts gaps into dependency-aware learning paths with projects and resource links. |
-| Mock interview | Uses Groq + Whisper + EdgeTTS/gTTS with optional camera analytics for interview practice and scoring. |
-| Career documents | Tailors resumes and creates company-aware cover letters through LLM and LangGraph workflows. |
+| Mock interview | Combines Groq, Whisper, and EdgeTTS/gTTS with optional camera analytics for realistic interview practice and scoring. |
+| Career documents | Tailors resumes and drafts company-aware cover letters through LLM and LangGraph workflows. |
 
 ## Why This Project Stands Out
 
-- **End-to-end career workflow:** It covers analysis, matching, gap diagnosis, upskilling, documents, and interview practice in one app.
-- **Multimodal AI experience:** Text, voice, speech analytics, and optional webcam feedback are combined into an interactive interview simulator.
-- **Market-aware recommendations:** The system uses live job signals and fallback templates instead of giving generic resume advice.
-- **Engineering depth:** Shared pipeline orchestration, taxonomy-first matching, lazy model loading, runtime artifact hygiene, and tests make the project more than a UI demo.
-- **Recruiter-visible product polish:** Screenshots, dashboards, reports, cover letters, PDFs, and score explanations make the output tangible.
+- **End-to-end career workflow:** Covers analysis, matching, gap diagnosis, upskilling, documents, and interview practice in a single app.
+- **Multimodal AI experience:** Text, voice, speech analytics, and optional webcam feedback combine into one interactive interview simulator.
+- **Provenance-aware recommendations:** Verified pages feed market analytics; blocked snippets provide capped, provisional matches; partial and demo data are kept out of trend history.
+- **Engineering depth:** Shared pipeline orchestration, taxonomy-first matching, lazy model loading, runtime artifact hygiene, and test coverage make this more than a UI demo.
+- **Recruiter-visible polish:** Screenshots, dashboards, reports, cover letters, PDFs, and score explanations make the output tangible and easy to evaluate at a glance.
 
 ## Feature Highlights
 
 ### Resume & Profile Analysis
-- Validates skills with curated taxonomy, aliases, regex heuristics, and semantic similarity.
-- Estimates proficiency from surrounding resume context such as years, seniority words, and project verbs.
-- Extracts achievements, digital presence, experience timeline, career level, strengths, and recommendations.
+- Validates skills against a curated taxonomy, alias list, regex heuristics, and semantic similarity.
+- Estimates proficiency from surrounding resume context, such as years of experience, seniority language, and project verbs.
+- Extracts achievements, digital presence, and employment timelines; career level is derived strictly from calculated working years, not from skill breadth or tech stack.
+- Links skills to employment evidence, professional duration, recency, and extraction confidence.
+- Separates total working experience from target-role-relevant experience and reports readiness for each selected role.
+- Scores profile completeness and lets users correct contact details, employment records, experience, and skills before refreshing all downstream recommendations.
 
 ### Market Intelligence & Job Matching
-- Searches LinkedIn, JobStreet, Indeed, and Glassdoor through DuckDuckGo dorking.
-- Uses synthetic job templates if live scraping is empty.
-- Scores jobs with `skills` 60%, `title` 20%, and `experience` 20%.
+- Searches LinkedIn, JobStreet, Indeed, and Glassdoor via DuckDuckGo dorking.
+- Fetches and validates complete schema.org job descriptions before ranking them.
+- Falls back to blocked search snippets as capped, partial matches when full pages are inaccessible.
+- Uses clearly labelled synthetic demo templates only when neither verified nor usable partial results are available.
+- Scores jobs on a `skills` (60%) / `title` (20%) / `experience` (20%) weighting.
 - Returns matched skills, missing skills, score breakdowns, action items, and market gap severity.
 
 ### Roadmap, Documents & Interview Practice
 - Builds prerequisite-aware learning paths from `data/skill_ontology.py`.
 - Generates transfer-learning roadmap advice with deterministic fallback resources.
-- Tailors resumes into ATS-oriented PDFs and writes researched cover letters.
-- Runs voice mock interviews with LLM scoring, speech metrics, and optional camera posture/eye-contact signals.
+- Tailors resumes into ATS-oriented PDFs and writes researched, company-aware cover letters.
+- Runs voice-based mock interviews with LLM scoring, speech metrics, and optional camera posture/eye-contact signals.
 
 ## Product Tour
 
 ### Dashboard — Professional Profile View
 ![Dashboard](assets/dashboard.png)
-A recruiter-style overview of extracted profile signals, strengths, recommendations, and analysis status.
+A recruiter-style overview of extracted profile signals, target-role readiness, employment history, evidence-backed skills, completeness, and editable verification status.
 
 ### Resume Analysis — Skills & Strengths
 ![Resume Analysis](assets/resume_analysis.png)
@@ -75,11 +80,11 @@ Taxonomy-first skill extraction groups validated skills by domain and estimates 
 
 ### Job Matching — Ranked Opportunities
 ![Job Matching](assets/job_match.png)
-Each job gets a weighted match score with matched skills, missing requirements, and recommended next actions.
+Each job receives a weighted match score alongside matched skills, missing requirements, and recommended next actions.
 
 ### Learning Roadmap — Personalized Curriculum
 ![Learning Roadmap](assets/roadmap.png)
-The roadmap converts market gaps into a prioritized learning path with dependencies, projects, and resource links.
+The roadmap converts market gaps into a prioritized learning path complete with dependencies, projects, and resource links.
 
 ### AI Cover Letter Writer
 ![Cover Letter](assets/letter.png)
@@ -90,7 +95,7 @@ The LangGraph cover-letter flow researches company context before drafting a tar
 Interview sessions can be tuned by target role, focus area, and difficulty level.
 
 ![Interview Preview](assets/interviewer_2.png)
-The interviewer combines text, voice, scoring, and sample-answer feedback in one practice workflow.
+The interviewer combines text, voice, scoring, and sample-answer feedback into a single practice workflow.
 
 ### Mock Interviewer — Live Session
 ![Live Interview](assets/start_interview.png)
@@ -100,11 +105,11 @@ Voice answers are transcribed, evaluated, scored, and summarized into an end-of-
 
 ### Prerequisites
 - **Python 3.10+**
-- **Groq API Key** (free at [console.groq.com](https://console.groq.com)) for LLM features
-- **Microphone** for mock interview feature
+- **Groq API key** (free at [console.groq.com](https://console.groq.com)) for LLM features
+- **Microphone** for the mock interview feature
 - **Webcam** (optional, for body language scoring)
 
-Without `GROQ_API_KEY`, some deterministic/fallback paths can still run, but roadmap generation, resume tailoring, cover letters, transcription, and interview questions require Groq access.
+Without `GROQ_API_KEY`, some deterministic/fallback paths still run, but roadmap generation, resume tailoring, cover letters, transcription, and interview questions all require Groq access.
 
 ### Installation
 
@@ -113,7 +118,7 @@ Without `GROQ_API_KEY`, some deterministic/fallback paths can still run, but roa
 git clone https://github.com/yixin16/CareerCompass-AI-Intelligent-Resume---Market-Gap-Analyzer.git
 cd CareerCompass-AI-Intelligent-Resume---Market-Gap-Analyzer
 
-# 2. Create and activate virtual environment
+# 2. Create and activate a virtual environment
 python -m venv venv
 
 # Windows
@@ -121,20 +126,19 @@ venv\Scripts\activate
 # macOS / Linux
 source venv/bin/activate
 
-# 3. Install all dependencies
+# 3. Install dependencies
 pip install -r requirements.txt
 
 # 4. Set your Groq API key
 # Option A — .env file (recommended)
 echo "GROQ_API_KEY=gsk_your_key_here" > .env
 
-# Option B — Environment variable
+# Option B — environment variable
 set GROQ_API_KEY=gsk_your_key_here      # Windows CMD
 export GROQ_API_KEY=gsk_your_key_here   # macOS/Linux
-
 ```
 
-### Run Web App
+### Run the Web App
 
 ```bash
 streamlit run app.py
@@ -142,11 +146,11 @@ streamlit run app.py
 
 > App opens at **http://localhost:8501**
 
-### Run CLI
+### Run the CLI
 
 ```bash
 # Place your resume in sample_data/resumes/
-# Edit config.py to set your JOB_SEARCH_KEYWORDS and JOB_SEARCH_LOCATION
+# Edit config.py to set JOB_SEARCH_KEYWORDS and JOB_SEARCH_LOCATION
 
 python main.py
 
@@ -159,59 +163,78 @@ python main.py
 pytest -q
 ```
 
-The lightweight tests use dummy semantic matchers, so they do not download or load the transformer model.
+The lightweight test suite uses dummy semantic matchers, so it never downloads or loads the transformer model.
 
 ---
 
 ## 📖 Usage Guide
 
-### Step 1 — Upload & Analyse Resume
-1. In the sidebar, enter your **Groq API Key** (auto-loaded from `.env` if set)
-2. Upload your resume (PDF, DOCX, or TXT)
-3. Set your **Job Keywords** (e.g., `Data Scientist, ML Engineer`) and **Location**
-4. Click **🚀 Run Analysis**
-5. View your AI-generated professional profile summary, skill distribution, strengths, and recommendations
+### Step 1 — Upload & Analyze Resume
+1. In the sidebar, enter your **Groq API key** (auto-loaded from `.env` if set).
+2. Upload your resume (PDF, DOCX, or TXT).
+3. Set your **job keywords** (e.g., `Data Scientist, ML Engineer`) and **location**.
+4. Click **🚀 Run Analysis**.
+5. Review the profile summary, skill distribution, strengths, and recommendations.
 
-### Step 2 — Explore Market Intelligence (Tab: 📊 Market Analysis)
-- **Skill Radar Chart** — Visual breakdown of your skills by category
-- **Market Keyword Word Cloud** — Trending skills employers are seeking right now
+### Step 2 — Verify Your Professional Profile
+The profile dashboard distinguishes extracted information from information you have confirmed.
 
-### Step 3 — Review Job Matches (Tab: 💼 Job Matches)
-- Browse ranked job opportunities with match scores
-- See exactly which skills you have and which are missing per job
-- **AI Resume Tailor** — Select any job → click "✨ Generate Tailored Resume PDF" → download ATS-optimised resume
+- Review the **Profile Completeness** score and its missing-data prompts.
+- Inspect each employment record for title, employer, dates, duration, responsibilities, and evidenced skills.
+- Compare total working years with the **target-role readiness** card for each keyword you selected.
+- Open **Review and correct extracted profile** to amend contact details, total working years, employment entries, or skills.
+- Save corrections to mark the profile as user-verified and immediately refresh job matches, skill gaps, the roadmap, and recommendations.
 
-### Step 4 — Build Your Learning Path (Tab: 🎓 Learning Roadmap)
-- Each missing skill has an expandable panel with:
-  - Learning strategy leveraging your existing skills
-  - A specific hands-on project idea
-  - Difficulty rating and estimated time
-  - Direct links to documentation, YouTube, LeetCode/Kaggle
+### Step 3 — Explore Market Intelligence (Tab: 📊 Market Analysis)
+- **Skill radar chart** — visual breakdown of your skills by category.
+- **Market keyword word cloud** — trending skills employers are seeking right now.
+- Salary signals use the currency associated with the selected location; for example, a Malaysia search displays **MYR** values.
 
-### Step 5 — Generate AI Cover Letter (Tab: ✍️ AI Cover Letter)
-1. Select your target job
-2. Click **"✨ Draft Cover Letter (Agentic Mode)"**
-3. AI researches the company online first, then writes a personalised letter
-4. Edit in the text area and download as `.txt`
+### Step 4 — Review Job Matches (Tab: 💼 Job Matches)
+- Browse ranked job opportunities with match scores.
+- See exactly which skills you have and which are missing for each job.
+- Read the **Data** column before acting on a role:
 
-### Step 6 — Practice Mock Interview (Tab: 🎤 Mock Interview)
+| Label | Meaning | Included in market intelligence? |
+|---|---|---|
+| Verified page | Complete schema.org job posting was retrieved | Yes |
+| Partial snippet | Direct page was unavailable; matching uses a search snippet and is capped at 60% | No |
+| Demo | Clearly labelled synthetic fallback, not a real vacancy | No |
+
+- **AI Resume Tailor** — select any job, click "✨ Generate Tailored Resume PDF," and download an ATS-optimized resume.
+
+### Step 5 — Build Your Learning Path (Tab: 🎓 Learning Roadmap)
+Each missing skill has an expandable panel with:
+- A learning strategy that leverages your existing skills.
+- A specific hands-on project idea.
+- A difficulty rating and estimated time.
+- Direct links to documentation, YouTube, and LeetCode/Kaggle.
+
+### Step 6 — Generate an AI Cover Letter (Tab: ✍️ AI Cover Letter)
+1. Select your target job.
+2. Click **"✨ Draft Cover Letter (Agentic Mode)."**
+3. The AI researches the company online first, then writes a personalized letter.
+4. Edit it in the text area and download it as `.txt`.
+
+### Step 7 — Practice a Mock Interview (Tab: 🎤 Mock Interview)
 
 **Configuration:**
+
 | Setting | Options |
 |---|---|
-| **Target Position** | Any matched job or generic "AI Engineer" |
+| **Target Position** | Any matched job, or a generic "AI Engineer" |
 | **Interview Focus** | ⚖️ Balanced · 💬 Behavioral · 💻 Technical |
 | **Difficulty Level** | 🌱 Entry · 🚀 Mid · ⭐ Senior · 👑 Staff |
 
-**Interview Flow:**
+**Interview flow:**
 ```
 ① Start Session → AI greets you (voice)
-② AI asks question (voice + text displayed)
+② AI asks a question (voice + text displayed)
 ③ Click 🎤 Record → speak your answer
 ④ Whisper transcribes → Llama evaluates → EdgeTTS responds
-⑤ See real-time score + sample answer
+⑤ See a real-time score + sample answer
 ⑥ Repeat for 5–10 questions
-⑦ End Session → View full performance report (A–F grade)
+⑦ End Session → view a full performance report (A–F grade)
 ```
 
 ---
@@ -221,23 +244,23 @@ The lightweight tests use dummy semantic matchers, so they do not download or lo
 | Layer | Technology | Version | Why This Choice |
 |---|---|---|---|
 | **LLM** | Llama 3.3 70B via Groq | Latest | 300+ tok/s, JSON mode, free tier |
-| **Embeddings** | all-MiniLM-L6-v2 | — | Local inference, 384-dim, 20ms/batch |
+| **Embeddings** | all-MiniLM-L6-v2 | — | Local inference, 384-dim, ~20ms/batch |
 | **Orchestration** | LangGraph + LangChain | — | Stateful multi-agent pipelines |
 | **Speech-to-Text** | Whisper Large V3 Turbo | — | 8× faster than Whisper base |
-| **Text-to-Speech** | Edge-TTS (+ gTTS fallback) | — | Neural voice quality, zero cost |
+| **Text-to-Speech** | Edge-TTS (+ gTTS fallback) | — | Neural voice quality at zero cost |
 | **Computer Vision** | MediaPipe + OpenCV | ≥ 0.10 | Real-time landmark tracking |
 | **Vector Similarity** | sentence-transformers cosine similarity | — | Local semantic matching with taxonomy-first shortcuts |
 | **Web Scraping** | DuckDuckGo Search + requests | — | Anti-bot resilient, no API key needed |
-| **PDF Processing** | pdfminer.six + xhtml2pdf | — | Text extraction + PDF generation |
+| **PDF Processing** | pdfminer.six + xhtml2pdf | — | Text extraction and PDF generation |
 | **Frontend** | Streamlit + streamlit-webrtc | ≥ 1.40 | Session state, file upload, WebRTC |
 | **Charts** | Plotly + Matplotlib + WordCloud | — | Interactive visuals |
 | **Config** | python-dotenv | — | Secure API key management |
 
 ---
 
-##  How It Works: Pipeline
+## How It Works: Pipeline
 
-> This is the full end-to-end data journey — from raw resume file to personalized output.
+> The full end-to-end data journey — from raw resume file to personalized output.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -251,26 +274,26 @@ The lightweight tests use dummy semantic matchers, so they do not download or lo
 │  STAGE 2 │ AI Profile Construction                                       │
 │  INPUT   │ Raw resume text                                               │
 │  MODULE  │ core/resume_analyzer.py + core/semantic_matcher.py           │
-│  OUTPUT  │ Structured JSON candidate profile (skills, exp, contact…)    │
+│  OUTPUT  │ Profile, employment evidence, completeness, role readiness   │
 └────────────────────────────────┬────────────────────────────────────────┘
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  STAGE 3 │ Live Job Market Scan                                          │
 │  INPUT   │ Job title keywords + location                                 │
 │  MODULE  │ core/job_scraper.py                                           │
-│  OUTPUT  │ List of job dictionaries (title, description, URL, source)   │
+│  OUTPUT  │ Verified pages, partial snippets, or labelled demo records   │
 └────────────────────────────────┬────────────────────────────────────────┘
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  STAGE 4 │ Semantic Job Matching                                         │
 │  INPUT   │ Candidate profile + scraped job list                         │
 │  MODULE  │ core/job_matcher.py + core/semantic_matcher.py               │
-│  OUTPUT  │ Ranked matches with scores, matched/missing skill lists      │
+│  OUTPUT  │ Ranked matches with provenance and confidence-aware scores   │
 └────────────────────────────────┬────────────────────────────────────────┘
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  STAGE 5 │ Skill Gap Analysis                                            │
-│  INPUT   │ Aggregated missing skills from all match results             │
+│  INPUT   │ Aggregated missing skills from ranked match results          │
 │  MODULE  │ core/gap_analyzer.py                                          │
 │  OUTPUT  │ Prioritised gaps: critical / medium / low-priority          │
 └────────────────────────────────┬────────────────────────────────────────┘
@@ -301,7 +324,7 @@ The lightweight tests use dummy semantic matchers, so they do not download or lo
 │  STAGE 9 │ Reporting & Visualisation                                     │
 │  INPUT   │ All analysis data                                            │
 │  MODULES │ utils/report_generator.py · visualizer.py · pdf_generator   │
-│  OUTPUT  │ Radar chart · word cloud · CSV/JSON/PDF reports             │
+│  OUTPUT  │ Charts/reports from verified jobs; user-facing match results │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -320,7 +343,7 @@ graph TB
         G -->|"Batch Embedding"| H["Market Vectors"]
     end
 
-    subgraph " Intelligence Engine"
+    subgraph "🧠 Intelligence Engine"
         D --> I["Cosine Similarity"]
         H --> I
         I -->|"Skill × Experience × Title"| J["Weighted Match Scores"]
@@ -329,7 +352,7 @@ graph TB
         L -->|"Threshold split"| M["Critical / Medium / Low Gaps"]
     end
 
-    subgraph " Agentic Layer"
+    subgraph "🤖 Agentic Layer"
         M -->|"Llama 3.3 70B + Transfer Learning"| N["Personalised Roadmap"]
         J -->|"Llama 3.3 STAR Rewrite"| O["Tailored Resume PDF"]
         P["Company Name"] -->|"LangGraph: Research Node"| Q["Company Intel"]
@@ -345,7 +368,7 @@ graph TB
         W --> Y["Answer Score (0–100)"]
     end
 
-    subgraph " Output Layer"
+    subgraph "📤 Output Layer"
         N --> Z["Streamlit Dashboard"]
         O --> Z
         R --> Z
@@ -394,6 +417,8 @@ CareerCompass-AI/
 ├── 📁 utils/                      │ Shared helpers
 │   ├── logger.py                  │   Structured file + console logger
 │   ├── helpers.py                 │   Banner printer, summary display
+│   ├── audio.py                   │   Safe audio-byte and duration helpers
+│   ├── session_runtime.py         │   Per-browser-session runtime paths
 │   ├── visualizer.py              │   Skill radar chart + market word cloud
 │   ├── report_generator.py        │   CSV / JSON / Markdown report builder
 │   └── pdf_generator.py           │   HTML → PDF converter for tailored resume
@@ -415,11 +440,11 @@ CareerCompass-AI/
 
 ## Quality & Engineering Notes
 
-- **Shared orchestration:** `core/pipeline.py` centralizes the resume-to-market workflow so Streamlit and CLI paths use the same analysis logic.
+- **Shared orchestration:** `core/pipeline.py` centralizes the resume-to-market workflow so the Streamlit and CLI paths reuse the same analysis logic.
 - **Taxonomy-first matching:** `core/semantic_matcher.py` normalizes known skills and aliases before falling back to embedding similarity.
-- **Lazy ML loading:** `sentence-transformers` and `torch` are imported only when `SemanticMatcher()` is instantiated, keeping tests and lightweight imports fast.
-- **Deterministic tests:** `tests/` uses dummy semantic matchers, so `pytest -q` validates core behavior without downloading the transformer model.
-- **Runtime hygiene:** uploads, generated audio, logs, reports, snapshots, and resume-version history are kept in ignored runtime paths unless intentionally committed.
+- **Lazy ML loading:** `sentence-transformers` and `torch` load only when `SemanticMatcher()` is instantiated, keeping tests and lightweight imports fast.
+- **Deterministic tests:** `tests/` covers core matching along with session isolation, audio timing, job provenance, demo-data exclusion, Windows encoding, and camera compatibility — all without downloading the transformer model.
+- **Runtime hygiene:** Uploads, generated audio, logs, reports, snapshots, and resume-version history live in ignored runtime paths unless intentionally committed.
 
 ## Privacy & Data Handling
 
@@ -427,24 +452,24 @@ CareerCompass AI is designed as a local-first Streamlit project.
 
 | Data | Where it goes | Notes |
 |---|---|---|
-| Uploaded resumes | `runtime/temp_uploads/` | Local runtime folder, ignored by git. |
-| Generated interview audio | `runtime/audio/` | Local generated files, ignored by git. |
-| Reports and charts | `output/` | Local exports, ignored by git. |
-| Logs | `logs/` | Local diagnostics, ignored by git. |
-| Market snapshots and resume versions | `data/market_snapshots/`, `data/resume_versions.json` | Runtime history, ignored by git. |
+| Uploaded resumes | `runtime/sessions/<session-id>/uploads/` | Isolated to one browser session; ignored by git. |
+| Generated interview audio | `runtime/sessions/<session-id>/audio/` | Isolated to one browser session; ignored by git. |
+| Reports and charts | `runtime/sessions/<session-id>/output/` | Session-scoped local exports; ignored by git. |
+| Logs | `logs/` | Local diagnostics; ignored by git. |
+| Market snapshots and resume versions | `runtime/sessions/<session-id>/` | Separate history per Streamlit browser session. CLI mode uses the configured global paths. |
 | LLM requests | Groq API | Required for LLM features; avoid submitting sensitive resumes to hosted APIs unless appropriate for your use case. |
 
-The static files under `data/` such as `skill_categories.py`, `skill_ontology.py`, and `job_templates.py` are source data and should remain versioned.
+The static files under `data/` — `skill_categories.py`, `skill_ontology.py`, and `job_templates.py` — are source data and should remain versioned.
 
 ## Common Issues
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
-| App asks for an API key | `GROQ_API_KEY` is missing | Add it to `.env`, Streamlit secrets, or the sidebar input. |
-| First analysis is slow | First transformer model load/download | Let the first run finish; later calls reuse the lazy singleton. |
-| No real jobs found | DuckDuckGo or job sites returned sparse results | Broaden keywords/location or rely on the synthetic fallback templates. |
-| Camera tab is unavailable | Optional WebRTC/MediaPipe dependencies missing | Install `mediapipe`, `opencv-python-headless`, and `streamlit-webrtc`. |
-| PDF export is blank | `xhtml2pdf` failed to render malformed generated content | Retry tailoring or inspect the generated profile structure. |
+| AI writing/interview is unavailable | `GROQ_API_KEY` is missing | Add it to `.env`, Streamlit secrets, or enter a per-session override. Server keys are never prefilled into the browser. |
+| First analysis is slow | First transformer model load/download | Let the first run finish; subsequent calls reuse the lazy singleton. |
+| Some jobs show "Partial snippet" | A job board returned 403/429 or otherwise blocked full-page validation | The match stays provisional and capped at 60%; partial jobs are excluded from market trends. |
+| Camera tab is unavailable | Dependencies are missing, or MediaPipe lacks the legacy Solutions API | Install the pinned requirements; this implementation requires `mediapipe<0.10.30`. |
+| PDF export is blank | `xhtml2pdf` failed to render malformed generated content | Retry tailoring, or inspect the generated profile structure. |
 
 ## Module-by-Module Breakdown
 
@@ -453,15 +478,15 @@ The static files under `data/` such as `skill_categories.py`, `skill_ontology.py
 
 | Step | Action |
 |---|---|
-| 1 | Detect file extension (`.pdf`, `.docx`, `.txt`) |
+| 1 | Detect the file extension (`.pdf`, `.docx`, `.txt`) |
 | 2 | Extract text with `pdfminer.six` (PDF) or `python-docx` (DOCX) |
-| 3 | Strip null chars, collapse excess whitespace with regex |
-| 4 | Return cleaned string ready for NLP |
+| 3 | Strip null characters and collapse excess whitespace with regex |
+| 4 | Return a cleaned string ready for NLP |
 
 ---
 
 ### `core/semantic_matcher.py` — The AI Brain (Singleton)
-**Role:** Provides taxonomy-first skill normalisation plus vector-based operations through a lazy singleton.
+**Role:** Provides taxonomy-first skill normalization plus vector-based operations through a lazy singleton.
 
 ```python
 # Loaded lazily on first SemanticMatcher() instantiation
@@ -477,36 +502,43 @@ find_best_match(query, options)       # 1-to-N semantic match with threshold
 get_similarity(text1, text2)          # Pairwise cosine score (0.0–1.0)
 ```
 
-**Why a lazy Singleton?** Importing and loading the transformer model is expensive. The model and ML dependencies are loaded only when `SemanticMatcher()` is instantiated, then reused across modules (`resume_analyzer`, `job_matcher`, `gap_analyzer`).
+**Why a lazy singleton?** Importing and loading the transformer model is expensive. The model and its ML dependencies load only when `SemanticMatcher()` is instantiated, then get reused across modules (`resume_analyzer`, `job_matcher`, `gap_analyzer`).
 
 ---
 
 ### `core/resume_analyzer.py` — Profile Constructor
 **Role:** Builds a comprehensive 360° candidate profile from raw resume text.
 
-**Processing Pipeline:**
-1. **`_extract_contact_info()`** — Best-effort name extraction plus regex for email, phone, LinkedIn/GitHub URLs
+**Processing pipeline:**
+1. **`_extract_contact_info()`** — Best-effort name extraction plus regex for email, phone, and LinkedIn/GitHub URLs.
 2. **`extract_skills_dynamically()`**:
-   - Extracts known skills first from `data/skill_categories.py` and `data/skill_ontology.py`
-   - Normalises aliases such as `Amazon Web Services` → `AWS`, `React.js` → `React`, `sklearn` → `Scikit-Learn`
-   - Uses regex as a broader candidate net, then `batch_filter_skills()` validates unknown candidates with semantic threshold ≥ 0.40
-   - `batch_classify_categories()` assigns to Programming/Data/Cloud/Web/Soft Skills
-   - `_estimate_proficiency_enhanced()` checks a ±100-char window around each skill mention for keywords like "advanced", "5+ years", "built", returning a score 0.5–1.0 and label (Beginner/Intermediate/Expert)
-3. **`_calculate_experience_robust()`** — Parses date ranges such as `Jan 2020 - Present`, merges overlaps, falls back to explicit `N years` mentions, then maps to seniority labels
-4. **`_extract_achievements()`** — Regex for `N%`, `$N`, `NM users` patterns with context windows
-5. **`_analyze_skill_diversity()`** — Classifies profile as Specialist / Generalist / Broad Explorer
-6. **`_generate_profile_summary()`** — Produces a human-readable 3–5 sentence AI-style summary
-7. **`_generate_recommendations()`** — Rule-based actionable tips (career growth, branding, experience)
+   - Extracts known skills first from `data/skill_categories.py` and `data/skill_ontology.py`.
+   - Normalizes aliases, such as `Amazon Web Services` → `AWS`, `React.js` → `React`, and `sklearn` → `Scikit-Learn`.
+   - Uses regex to cast a broader net, then validates unknown candidates with `batch_filter_skills()` at a semantic threshold ≥ 0.40.
+   - Assigns categories with `batch_classify_categories()` — Programming/Data/Cloud/Web/Soft Skills.
+   - `_estimate_proficiency_enhanced()` checks a ±100-character window around each skill mention for keywords like "advanced" or "5+ years," returning a score of 0.5–1.0 and a label (Beginner/Intermediate/Expert).
+3. **`_calculate_experience_robust()`** — Isolates the work-experience section, excludes education/project dates, merges overlapping employment ranges, falls back to explicit work-experience statements, and maps working years to seniority labels.
+4. **`_extract_employment_history()`** — Builds dated role/company records with responsibilities, achievements, skills used, duration, source excerpts, and extraction confidence.
+5. **`_attach_skill_evidence()`** — Links skills to employment or resume evidence and calculates professional years, recency, and confidence.
+6. **`build_target_role_profiles()`** — Calculates role-specific relevant experience, matched/missing skills, readiness, and seniority for each selected target role.
+7. **`calculate_profile_completeness()`** — Scores contact details, timeline quality, quantified achievements, skill evidence, and professional links.
+8. **`_extract_achievements()`** — Regex for `N%`, `$N`, `NM users` patterns with surrounding context.
+9. **`_analyze_skill_diversity()`** — Classifies the profile as Specialist / Generalist / Broad Explorer.
+10. **`_generate_profile_summary()`** — Produces a human-readable 3–5 sentence AI-style summary.
+11. **`_generate_recommendations()`** — Rule-based, actionable tips on career growth, branding, and experience.
 
-**Output JSON Profile:**
+**Output JSON profile:**
 ```json
 {
   "contact_info": { "email": "...", "phone": "...", "links": [...] },
   "skills_by_category": {
-    "Data & AI": [{"skill": "PyTorch", "proficiency": 0.92, "proficiency_level": "Expert"}]
+    "Data & AI": [{"skill": "PyTorch", "proficiency": 0.92, "proficiency_level": "Expert", "professional_years": 3.5, "last_used_year": 2026, "evidence_confidence": 0.9}]
   },
   "total_skills": 38,
-  "experience": { "total_years": 4, "seniority_level": "Mid-Level" },
+  "experience": { "total_years": 4, "seniority_level": "Mid-Level", "career_level_basis": "working_years" },
+  "employment_history": [{"role": "ML Engineer", "company": "Example", "duration_years": 3.5, "confidence": 0.9}],
+  "target_role_profiles": [{"target_role": "ML Engineer", "relevant_years": 3.5, "readiness_score": 82}],
+  "profile_completeness": {"score": 85, "missing_items": ["Add a portfolio or professional profile link"]},
   "career_level": "Mid-Level",
   "skill_diversity": { "profile_type": "Full-Stack / Generalist", ... },
   "achievements": [{ "metric": "40%", "context": "..." }],
@@ -519,10 +551,10 @@ get_similarity(text1, text2)          # Pairwise cosine score (0.0–1.0)
 ---
 
 ### `core/job_scraper.py` — Live Market Intelligence
-**Role:** Harvests real job listings from the open web without being blocked.
+**Role:** Harvests real job listings from the open web without getting blocked.
 
-**Strategy — "Search Engine Dorking":**
-Direct API access to job boards is blocked. Instead, DuckDuckGo is used to search within specific domain namespaces:
+**Strategy — "search engine dorking":**
+Direct API access to job boards is blocked, so DuckDuckGo is used to search within specific domain namespaces instead:
 ```
 # Example dork query:
 site:linkedin.com/jobs/view "Data Scientist" Malaysia
@@ -530,34 +562,39 @@ site:jobstreet.com.my "Machine Learning Engineer" Malaysia
 site:malaysia.indeed.com "Python Developer" Malaysia
 site:glassdoor.com "AI Engineer" Malaysia
 ```
-- Gets top 6 results per keyword per platform
-- Extracts title, URL, and the search snippet (which often contains key requirements)
-- 2–4s random sleep between requests to avoid rate-limiting
-- **Fallback:** If all platforms return 0 results, `generate_synthetic_jobs()` builds structured job dicts from `data/job_templates.py`
+- Fetches the top 6 results per keyword per platform.
+- Fetches each destination and prefers complete schema.org `JobPosting` descriptions.
+- Retains usable snippets as `search_snippet_partial` when a page returns 403/429 or stays unavailable after one retry.
+- Opens a per-run domain circuit after the first 403/429 to avoid repeatedly hitting a blocked host.
+- Records source, retrieval timestamp, description source, and data-quality provenance.
+- Uses short randomized discovery delays to reduce rate-limiting.
+- Caps partial match scores at 60% and excludes partial records from market snapshots, salary signals, word clouds, and historical trends.
+- Resolves salary currency from the selected location (e.g., Malaysia → MYR) and extracts only explicitly matching currency amounts.
+- **Fallback:** Only when both verified and partial collections are empty does `generate_synthetic_jobs()` create visibly labelled demo roles.
 
 ---
 
 ### `core/job_matcher.py` — Semantic Matchmaker
 **Role:** Scores each candidate–job pair across three dimensions.
 
-**Matching Algorithm:**
+**Matching algorithm:**
 
 ```
 Step 1: Extract job requirements
   - Taxonomy and aliases identify known skills first
-  - Regex finds additional capitalised tokens from job description
+  - Regex finds additional capitalised tokens from the job description
   - batch_filter_skills() validates unknown candidates (threshold ≥ 0.45)
 
 Step 2: Skill Match Score
   For each required skill:
-    → Try exact case-insensitive match first (fastest)
+    → Try an exact case-insensitive match first (fastest)
     → Fall back to find_best_match() semantic match (threshold 0.70)
   score = matched_count / required_count
 
 Step 3: Experience Match Score
-  - Extract "N+ years" from job description
-  - Compare to candidate's total_years
-  - Returns 1.0 (meets), 0.8 (1yr short), 0.5 (≤3yr short), 0.2 (major gap)
+  - Extract "N+ years" from the job description
+  - Compare it to the candidate's total_years
+  - Returns 1.0 (meets), 0.8 (1yr short), 0.5 (≤3yr short), or 0.2 (major gap)
 
 Step 4: Title Semantic Match
   - get_similarity(job_title, f"{career_level} Developer")
@@ -566,7 +603,7 @@ Step 5: Final Weighted Score
   overall = (skill_score × 0.60) + (title_sim × 0.20) + (exp_score × 0.20)
 ```
 
-**Match Quality Labels:**
+**Match quality labels:**
 
 | Score | Label | Priority |
 |---|---|---|
@@ -578,9 +615,9 @@ Step 5: Final Weighted Score
 ---
 
 ### `core/gap_analyzer.py` — Skill Gap Engine
-**Role:** Identifies and prioritises what the candidate is missing at market scale.
+**Role:** Identifies and prioritizes what the candidate is missing at market scale.
 
-**4-Step Algorithm:**
+**4-step algorithm:**
 
 ```
 Step 1: Aggregation
@@ -594,17 +631,17 @@ Step 2: Semantic Clustering (threshold 0.85 — very strict)
 Step 3: Severity Scoring
   - Severity = frequency × domain_weight
   - Domain weights:
-      Programming   → 1.5× multiplier
-      Data & AI     → 1.4×
-      Cloud & DevOps→ 1.3×
-      Web & UI      → 1.2×
-      Soft Skills   → 0.8× (important but not hard blockers)
-  - Market Penetration = (frequency / total_jobs) × 100 %
+      Programming    → 1.5× multiplier
+      Data & AI      → 1.4×
+      Cloud & DevOps → 1.3×
+      Web & UI       → 1.2×
+      Soft Skills    → 0.8× (important, but not a hard blocker)
+  - Market Penetration = (frequency / total_jobs) × 100%
 
 Step 4: Threshold-Based Triage
-  - Critical:  market_penetration > 40% OR severity_score ≥ 2.5
-  - Medium:    frequency > 1
-  - Low:       single occurrence ("nice-to-have")
+  - Critical: market_penetration > 40% OR severity_score ≥ 2.5
+  - Medium:  frequency > 1
+  - Low:     single occurrence ("nice-to-have")
 ```
 
 **Output:**
@@ -622,23 +659,23 @@ Step 4: Threshold-Based Triage
 ---
 
 ### `core/learning_roadmap.py` — AI Career Coach
-**Role:** Generates a personalised learning curriculum using Transfer Learning strategies via Llama 3.3.
+**Role:** Generates a personalized learning curriculum using transfer-learning strategies via Llama 3.3.
 
 **Workflow:**
-1. Extracts current skills and experience level from profile
-2. Builds a focused prompt (max 6 target skills to stay within context window)
-3. The **Transfer Learning Prompt** instructs Llama 3.3 to:
-   - Reference overlapping concepts from the candidate's existing stack
-   - Suggest projects combining old and new skills
-   - Estimate realistic timelines based on skill proximity
-4. AI responds in structured JSON; post-processing adds **deterministic** resource links (no hallucinated URLs):
+1. Extracts the candidate's current skills and experience level from the profile.
+2. Builds a focused prompt (capped at 6 target skills to stay within the context window).
+3. The **transfer-learning prompt** instructs Llama 3.3 to:
+   - Reference overlapping concepts from the candidate's existing stack.
+   - Suggest projects that combine old and new skills.
+   - Estimate realistic timelines based on skill proximity.
+4. The AI responds in structured JSON; post-processing then adds **deterministic** resource links (no hallucinated URLs):
    - Programming → LeetCode + GitHub
    - Data & AI → Kaggle + Papers With Code
    - Cloud & DevOps → AWS Workshops + Docker Hub
    - Web & UI → MDN Web Docs
-5. Resources sorted by difficulty: Low → Medium → High
+5. Resources are sorted by difficulty: Low → Medium → High.
 
-**Fallback (no API key):** Returns rule-based template roadmap without AI content.
+**Fallback (no API key):** Returns a rule-based template roadmap without AI-generated content.
 
 ---
 
@@ -646,19 +683,19 @@ Step 4: Threshold-Based Triage
 **Role:** Powers the end-to-end mock interview conversation via Groq LLMs and TTS.
 
 **Key capabilities:**
-- **Difficulty system (4 levels):** Each level has its own `expectation`, `technical_depth`, `behavioral_depth`, and example questions hard-coded in `difficulty_configs`
-- **Focus system (3 modes):** `behavioral` (80/20 split), `technical` (90/10), `balanced` (50/50); each with topic lists
-- **AI Engineer knowledge base:** Built-in domain knowledge about ML fundamentals, LLMs/RAG, Computer Vision, MLOps, System Design — injected into every system prompt
-- **Structured JSON output:** Llama 3.3 runs in `json_object` response mode, returning `question`, `sample_answer`, and `answer_score` (5 rubric dimensions, each 1–10)
-- **Progressive questioning:** Rounds 1–2 warm up, 3–5 core testing, 6–8 deep-dives, 9+ edge cases
-- **TTS Pipeline:**
-  - Tries **EdgeTTS** (`en-US-AriaNeural`) first for neural voice quality
-  - Falls back to **gTTS** if EdgeTTS fails
-  - Validates audio file size (> 1KB) before returning path
+- **Difficulty system (4 levels):** Each level has its own `expectation`, `technical_depth`, `behavioral_depth`, and example questions, hard-coded in `difficulty_configs`.
+- **Focus system (3 modes):** `behavioral` (80/20 split), `technical` (90/10), and `balanced` (50/50), each with its own topic list.
+- **AI Engineer knowledge base:** Built-in domain knowledge covering ML fundamentals, LLMs/RAG, computer vision, MLOps, and system design — injected into every system prompt.
+- **Structured JSON output:** Llama 3.3 runs in `json_object` response mode, returning `question`, `sample_answer`, and `answer_score` (5 rubric dimensions, each scored 1–10).
+- **Progressive questioning:** Rounds 1–2 warm up, 3–5 test core knowledge, 6–8 go deeper, and 9+ probe edge cases.
+- **TTS pipeline:**
+  - Tries **EdgeTTS** (`en-US-AriaNeural`) first for neural voice quality.
+  - Falls back to **gTTS** if EdgeTTS fails.
+  - Validates audio file size (> 1KB) before returning the path.
 
-**Rubric Dimensions (each scored 1–10):**
+**Rubric dimensions (each scored 1–10):**
 
-| Dimension | What it measures |
+| Dimension | What It Measures |
 |---|---|
 | `content_relevance` | Did they actually answer the question? |
 | `technical_depth` | Depth of technical knowledge shown |
@@ -671,18 +708,18 @@ Step 4: Threshold-Based Triage
 ### `core/speech_analyzer.py` — Speech Analytics Engine
 **Role:** Extracts quantitative metrics from transcribed interview answers. Pure Python — no external ML dependencies.
 
-**Metrics Computed:**
+**Metrics computed:**
 
 | Metric | How | Ideal Range |
 |---|---|---|
 | **Words Per Minute** | `word_count / (duration_sec / 60)` | 130–170 WPM |
 | **Filler Word Count** | Regex patterns: `\bum\b`, `\buh\b`, `\byou know\b`, etc. | < 3% of words |
-| **Verbal Confidence** | `assertive_count - hedge_count` normalised per 100 words | Net positive |
+| **Verbal Confidence** | `assertive_count - hedge_count`, normalized per 100 words | Net positive |
 | **STAR Detection** | Keyword patterns for Situation / Task / Action / Result | ≥ 2/4 components |
 | **Vocabulary Diversity** | Type-token ratio: `unique_words / total_words` | ≥ 0.55 |
 | **Avg Sentence Length** | `word_count / sentence_count` | 12–25 words |
 
-**Component Scores (0–100) → Composite `overall_speech_score`:**
+**Component scores (0–100) → composite `overall_speech_score`:**
 ```
 overall = WPM (20%) + Filler Control (25%) + Confidence (25%) + Structure (15%) + Vocabulary (15%)
 ```
@@ -692,7 +729,7 @@ overall = WPM (20%) + Filler Control (25%) + Confidence (25%) + Structure (15%) 
 ### `core/interview_scorer.py` — Performance Scoring Engine
 **Role:** Merges LLM answer quality, speech analytics, and camera data into a single quantitative performance score.
 
-**Dimension Weights:**
+**Dimension weights:**
 
 | Dimension | With Camera | Without Camera |
 |---|---|---|
@@ -701,13 +738,13 @@ overall = WPM (20%) + Filler Control (25%) + Confidence (25%) + Structure (15%) 
 | Body Language | 20% | — |
 | Structure / STAR | 20% | 25% |
 
-**Content Score breakdown:**
+**Content score breakdown:**
 ```
 content_score = (content_relevance × 30%) + (technical_depth × 30%)
               + (communication_clarity × 25%) + (specific_examples × 15%)
 ```
 
-**Letter Grade Scale:**
+**Letter grade scale:**
 
 | Score | Grade | | Score | Grade |
 |---|---|---|---|---|
@@ -718,40 +755,40 @@ content_score = (content_relevance × 30%) + (technical_depth × 30%)
 | 80–82 | B- | | 60–66 | D/D- |
 | | | | < 60 | F |
 
-**Session Report** (`get_session_report()`): Averages all per-answer scores, identifies top strengths, improvement areas, detects improvement trajectory (scores improving in 2nd half vs 1st half), and summarises speech/camera aggregate stats.
+**Session report** (`get_session_report()`): Averages all per-answer scores, identifies top strengths and improvement areas, detects improvement trajectory (comparing 2nd-half scores to 1st-half scores), and summarizes aggregate speech/camera stats.
 
 ---
 
 ### `core/camera_stream.py` + `core/camera_analyzer.py` — Vision Pipeline
-**Role:** Real-time body language analysis during interview via webcam.
+**Role:** Analyzes body language in real time during interviews via webcam.
 
-- Uses `streamlit-webrtc` for browser-based WebRTC video streaming
-- `InterviewVideoProcessor` processes every 3rd frame (≈10 FPS analysis) to maintain performance
+- Uses `streamlit-webrtc` for browser-based WebRTC video streaming.
+- `InterviewVideoProcessor` processes every 3rd frame (~10 FPS analysis) to maintain performance.
 - `CameraAnalyzer` (MediaPipe) tracks:
-  - **Eye contact %** — Iris landmark projection vs. screen midpoint
-  - **Posture score** — Shoulder alignment, head tilt angle
-  - **Movement stability** — Frame-to-frame landmark displacement
-  - **Attention drift** — Head rotation away from screen
-- Thread-safe `_lock` ensures main Streamlit thread can read latest analysis safely
+  - **Eye contact %** — iris landmark projection relative to the screen midpoint.
+  - **Posture score** — shoulder alignment and head tilt angle.
+  - **Movement stability** — frame-to-frame landmark displacement.
+  - **Attention drift** — head rotation away from the screen.
+- A thread-safe `_lock` ensures the main Streamlit thread can safely read the latest analysis.
 
 ---
 
-### `core/resume_tailor.py` — ATS Optimisation Agent
-**Role:** Rewrites the candidate's resume profile to maximise match with a target job description.
+### `core/resume_tailor.py` — ATS Optimization Agent
+**Role:** Rewrites the candidate's resume profile to maximize match with a target job description.
 
 **Rules enforced in the system prompt:**
-1. **Truthfulness** — Never invent experience; only optimise what exists
-2. **ATS Keyword Injection** — Extract top 5 technical keywords from JD; ensure they appear in summary/skills
-3. **STAR Method Rewrite** — Transform bullet points: `[Action Verb] + [Context] + [Result/Metric]`
-4. **Skill Re-Ranking** — Move JD-relevant skills to the top of each category list
-5. **Summary Hook** — 3-sentence elevator pitch strictly aligned with the target role
+1. **Truthfulness** — Never invent experience; only optimize what already exists.
+2. **ATS keyword injection** — Extract the top 5 technical keywords from the JD and ensure they appear in the summary/skills.
+3. **STAR method rewrite** — Transform bullet points into `[Action Verb] + [Context] + [Result/Metric]`.
+4. **Skill re-ranking** — Move JD-relevant skills to the top of each category list.
+5. **Summary hook** — A 3-sentence elevator pitch strictly aligned with the target role.
 
 **Reliability safeguard:** If the LLM omits `contact_info` or restructures `experience` incorrectly, the original values are restored from the input profile before returning.
 
 ---
 
 ### `core/agent_graph.py` — Agentic Cover Letter (LangGraph)
-**Role:** A two-node agentic workflow that researches a company before writing a personalised cover letter.
+**Role:** A two-node agentic workflow that researches a company before writing a personalized cover letter.
 
 ```
 State: { company_name, job_title, job_description, resume_text, research_data, cover_letter }
@@ -761,8 +798,8 @@ Node 1 — Researcher:
   → Stores results in state["research_data"]
 
 Node 2 — Writer:
-  → ChatPromptTemplate: Uses resume_text + job_title + research_data
-  → Instructions: Open with company news hook, connect candidate skills to JD
+  → ChatPromptTemplate: uses resume_text + job_title + research_data
+  → Instructions: open with a company news hook, connect candidate skills to the JD
   → Writes to state["cover_letter"]
 
 Edge: researcher → writer → END
@@ -771,35 +808,35 @@ Edge: researcher → writer → END
 ---
 
 ### `core/pipeline.py` — Shared Analysis Orchestrator
-**Role:** Runs the resume → jobs → matches → gaps → roadmap workflow once for both Streamlit and CLI entrypoints.
+**Role:** Runs the resume → jobs → matches → gaps → roadmap workflow once for both the Streamlit and CLI entry points.
 
-`CareerAnalysisPipeline.run_resume_market_analysis()` accepts a resume path, keywords, location, optional API key, and optional progress callback. It returns the parsed resume text, profile, scraped jobs, matches, gap analysis, roadmap, market snapshot/history, and dependency chain.
+`CareerAnalysisPipeline.run_resume_market_analysis()` accepts a resume path, keywords, location, an optional API key, and an optional progress callback. Its constructor also accepts session-scoped output, resume-history, and market-snapshot paths. The result includes parsed data plus explicit job-data provenance.
 
 ---
 
 ### `app.py` — Streamlit Frontend
 **Role:** Provides the interactive dashboard and delegates the core workflow to `CareerAnalysisPipeline`.
 
-**Analysis flow triggered by "🚀 Run Analysis" button:**
-1. Save uploaded file to `runtime/temp_uploads/`
-2. Call `CareerAnalysisPipeline.run_resume_market_analysis()` with Streamlit status updates
-3. Store returned `resume_text`, `resume_profile`, `matches`, `roadmap`, market snapshot/history, and dependency chain in session state
-4. Render charts, job matches, roadmap, cover letter, resume tailoring, and mock interview tabs
+**Analysis flow triggered by "🚀 Run Analysis":**
+1. Create an isolated `runtime/sessions/<session-id>/` workspace and save the upload under a generated filename.
+2. Call `CareerAnalysisPipeline.run_resume_market_analysis()` with Streamlit status updates.
+3. Store the returned `resume_text`, `resume_profile`, `matches`, `roadmap`, market snapshot/history, and dependency chain in session state.
+4. Render charts, job matches, the roadmap, the cover letter, resume tailoring, and the mock interview tabs.
 
-**5 Dashboard Tabs:**
+**8 dashboard tabs:**
 
 | Tab | Content |
 |---|---|
 | 📊 Market Analysis | Skill radar chart + market keyword word cloud |
 | 💼 Job Matches | Ranked match table + AI Resume Tailor with PDF export |
 | 🎓 Learning Roadmap | Skill-by-skill curriculum with resources and timelines |
-| ✍️ AI Cover Letter | Agentic letter generator (LangGraph) with download button |
+| ✍️ AI Cover Letter | Agentic letter generator (LangGraph) with a download button |
 | 🎤 Mock Interview | Full voice/camera interview simulator with scoring |
 
 ---
 
 ### `main.py` — CLI Entry Point
-**Role:** Provides an alternative command-line pipeline for batch/server-side processing (no browser required).
+**Role:** Provides an alternative command-line pipeline for batch or server-side processing (no browser required).
 
 Runs the same shared `CareerAnalysisPipeline` headlessly, then writes timestamped reports to `output/`:
 - Strategic job match CSV
@@ -812,7 +849,7 @@ Runs the same shared `CareerAnalysisPipeline` headlessly, then writes timestampe
 
 ---
 
-##  Configuration
+## ⚙️ Configuration
 
 ### `.env` — Secrets
 ```bash
@@ -862,5 +899,3 @@ LLM_MODEL    = "llama-3.3-70b-versatile"   # Groq model
 STT_MODEL    = "whisper-large-v3-turbo"     # Whisper model
 TTS_VOICE    = "en-US-AriaNeural"           # EdgeTTS voice
 ```
-
----
