@@ -8,6 +8,7 @@ data/resume_versions.json
 data/market_snapshots/
 __pycache__/
 .pytest_cache/
+.streamlit_testing/
 .vscode/
 .idea/
 *.log

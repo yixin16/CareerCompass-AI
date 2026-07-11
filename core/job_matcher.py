@@ -251,11 +251,22 @@ class IntelligentJobMatcher:
         title_sim = self.ai.get_similarity(job_title, candidate_title_proxy)
         
         # 5. Final Weighted Score
-        final_score = (
+        raw_final_score = (
             skill_res['score'] * self.weights.get('skills', 0.60)
             + title_sim * self.weights.get('title', 0.20)
             + exp_res['score'] * self.weights.get('experience', 0.20)
         )
+
+        data_quality = job.get('data_quality', 'unknown')
+        is_partial = data_quality == 'search_snippet_partial'
+        score_capped = is_partial and raw_final_score > 0.60
+        final_score = min(raw_final_score, 0.60) if is_partial else raw_final_score
+        confidence_by_quality = {
+            'verified_job_page': 1.0,
+            'search_snippet_partial': 0.5,
+            'synthetic_demo': 0.0,
+        }
+        score_confidence = confidence_by_quality.get(data_quality, 0.5)
         
         # 6. Determine Match Quality & Priority
         if final_score >= 0.8:
@@ -285,7 +296,14 @@ class IntelligentJobMatcher:
             'location': job.get('location', 'N/A'),
             'url': job.get('url', '#'),
             'source': job.get('source', 'Unknown'),
+            'is_synthetic': bool(job.get('is_synthetic', False)),
+            'data_quality': data_quality,
+            'description_source': job.get('description_source', 'unknown'),
+            'partial_reason': job.get('partial_reason'),
+            'retrieved_at': job.get('retrieved_at'),
             'overall_score': round(final_score, 2),
+            'score_confidence': score_confidence,
+            'score_capped': score_capped,
             'match_quality': match_quality,
             'priority': priority,
             'recommendation': recommendation,

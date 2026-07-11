@@ -193,11 +193,14 @@ class UltraIntelligentResumeAnalyzer:
         return "Candidate"
 
     def _calculate_experience_robust(self, text: str) -> Dict:
-        """Enhanced experience calculation with gap detection."""
+        """Calculate working years from employment dates, not skill seniority."""
         current_year = datetime.now().year
         total_years = 0
+        work_section = self._extract_work_experience_section(text)
+        experience_text = work_section or text
+        calculation_source = "work_experience_section" if work_section else "resume_date_ranges"
 
-        intervals = self._extract_experience_intervals(text, current_year)
+        intervals = self._extract_experience_intervals(experience_text, current_year)
         if intervals:
             merged = []
             for start, end in sorted(intervals):
@@ -208,45 +211,60 @@ class UltraIntelligentResumeAnalyzer:
 
             total_years = round(sum(end - start for start, end in merged), 1)
 
-        years = re.findall(r'\b(?:19|20)\d{2}\b', text)
-        years = [int(y) for y in years]
-
-        if years:
-            min_year = min(years)
-            max_year = max(years)
-            if re.search(r'\b(Present|Current|Now)\b', text, re.IGNORECASE):
-                max_year = current_year
-            span = max_year - min_year
-            if total_years == 0 and 0 < span < 40:
-                total_years = span
-        
         # Fallback: Extract explicit year mentions
         if total_years == 0:
-            text_years = re.findall(r'(\d+)\+?\s*years?', text.lower())
+            text_years = re.findall(
+                r'(\d+(?:\.\d+)?)\+?\s*years?(?:\s+of)?\s+(?:work|professional|industry|relevant\s+)?experience',
+                text.lower(),
+            )
             if text_years:
-                valid_years = [int(y) for y in text_years if int(y) < 40]
+                valid_years = [float(y) for y in text_years if float(y) < 40]
                 if valid_years:
                     total_years = max(valid_years)
+                    calculation_source = "explicit_work_experience_statement"
 
-        # Determine seniority with more granular levels
-        if total_years >= 10: 
-            seniority = "Staff/Principal"
-        elif total_years >= 7: 
-            seniority = "Senior"
-        elif total_years >= 5: 
-            seniority = "Mid-Senior"
-        elif total_years >= 2: 
-            seniority = "Mid-Level"
-        elif total_years >= 1:
-            seniority = "Junior"
-        else: 
-            seniority = "Entry-Level"
+        seniority = self.seniority_from_years(total_years)
         
         return {
             'total_years': total_years, 
             'seniority_level': seniority,
-            'career_stage': self._determine_career_stage(total_years)
+            'career_stage': self._determine_career_stage(total_years),
+            'calculation_source': calculation_source,
+            'career_level_basis': 'working_years',
         }
+
+    @staticmethod
+    def _extract_work_experience_section(text: str) -> str:
+        """Return a dedicated employment section without education/project dates."""
+        if not text:
+            return ""
+
+        start_pattern = re.compile(
+            r'^(?:professional\s+experience|work\s+experience|employment\s+history|'
+            r'work\s+history|career\s+history|experience)\s*:?[\s-]*$',
+            re.IGNORECASE,
+        )
+        end_pattern = re.compile(
+            r'^(?:education|academic\s+background|skills|technical\s+skills|projects|'
+            r'certifications?|awards?|publications?|volunteer(?:ing)?|languages?|'
+            r'professional\s+summary|summary|references?)\s*:?[\s-]*$',
+            re.IGNORECASE,
+        )
+        lines = text.splitlines()
+        start_index = None
+        for index, line in enumerate(lines):
+            if start_pattern.fullmatch(line.strip()):
+                start_index = index + 1
+                break
+        if start_index is None:
+            return ""
+
+        section_lines = []
+        for line in lines[start_index:]:
+            if end_pattern.fullmatch(line.strip()):
+                break
+            section_lines.append(line)
+        return "\n".join(section_lines).strip()
 
     def _extract_experience_intervals(self, text: str, current_year: int) -> List[Tuple[int, int]]:
         """Extract year ranges such as 'Jan 2020 - Present' or '2019 to 2022'."""
@@ -258,11 +276,284 @@ class UltraIntelligentResumeAnalyzer:
 
         intervals = []
         for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            line_start = text.rfind('\n', 0, match.start()) + 1
+            line_end = text.find('\n', match.end())
+            if line_end == -1:
+                line_end = len(text)
+            current_line = text[line_start:line_end]
+            line_without_range = current_line.replace(match.group(0), "").strip(" ,-–—|")
+            if line_without_range:
+                context = current_line
+            else:
+                previous_line_start = text.rfind('\n', 0, max(0, line_start - 1)) + 1
+                context = text[previous_line_start:line_end]
+            if self._is_non_work_date_context(context):
+                continue
             start_year = self._year_from_token(match.group('start'), current_year)
             end_year = self._year_from_token(match.group('end'), current_year)
             if start_year and end_year and start_year <= end_year and (end_year - start_year) < 40:
                 intervals.append((start_year, end_year))
         return intervals
+
+    @staticmethod
+    def _is_non_work_date_context(context: str) -> bool:
+        """Reject academic, certification, and project date ranges as work history."""
+        return bool(re.search(
+            r'\b(?:education|academic|university|college|school|bachelor|master|phd|'
+            r'degree|diploma|coursework|certification|certificate|personal\s+project|'
+            r'academic\s+project)\b',
+            context,
+            re.IGNORECASE,
+        ))
+
+    def _extract_employment_history(self, text: str) -> List[Dict]:
+        """Extract dated employment records with evidence and confidence."""
+        current_year = datetime.now().year
+        source = self._extract_work_experience_section(text) or text
+        lines = [line.strip() for line in source.splitlines() if line.strip()]
+        month = r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*'
+        year = r'(?:19|20)\d{2}'
+        present = r'(?:Present|Current|Now)'
+        token = rf'(?:{month}\s+)?(?:{year}|{present})'
+        date_pattern = re.compile(
+            rf'(?P<start>{token})\s*(?:-|–|—|to)\s*(?P<end>{token})',
+            re.IGNORECASE,
+        )
+        dated_lines = []
+        for index, line in enumerate(lines):
+            match = date_pattern.search(line)
+            if match and not self._is_non_work_date_context(line):
+                dated_lines.append((index, match))
+
+        records = []
+        previous_boundary = 0
+        role_pattern = re.compile(
+            r'\b(?:engineer|developer|scientist|analyst|architect|manager|consultant|'
+            r'specialist|designer|administrator|director|lead|intern|officer|executive|'
+            r'researcher|technician|coordinator|associate|founder|head)\b',
+            re.IGNORECASE,
+        )
+        for position, (line_index, match) in enumerate(dated_lines):
+            header_start = max(previous_boundary, line_index - 2)
+            header_lines = lines[header_start:line_index]
+            inline_header = line_index < len(lines) and lines[line_index][:match.start()].strip(" ,-–—|")
+            if inline_header:
+                header_lines.append(inline_header)
+
+            candidates = [line for line in header_lines if len(line) <= 100 and not line.startswith(("•", "-"))]
+            role = next((line for line in reversed(candidates) if role_pattern.search(line)), "Unknown Role")
+            company = next((line for line in reversed(candidates) if line != role), "Unknown Company")
+            if " at " in role.lower():
+                role_parts = re.split(r'\s+at\s+', role, maxsplit=1, flags=re.IGNORECASE)
+                role, company = role_parts[0].strip(), role_parts[1].strip()
+            elif " | " in role:
+                role_parts = role.split(" | ", 1)
+                role, company = role_parts[0].strip(), role_parts[1].strip()
+
+            if position + 1 < len(dated_lines):
+                next_line_index = dated_lines[position + 1][0]
+                next_header_start = max(line_index + 1, next_line_index - 2)
+            else:
+                next_header_start = len(lines)
+            responsibility_lines = lines[line_index + 1:next_header_start]
+            responsibilities = [
+                re.sub(r'^[•*\-–—]\s*', '', line).strip()
+                for line in responsibility_lines
+                if line and not date_pattern.search(line)
+            ][:10]
+
+            start_year = self._year_from_token(match.group("start"), current_year)
+            end_year = self._year_from_token(match.group("end"), current_year)
+            duration_years = round(max(0, end_year - start_year), 1)
+            block_text = " ".join(candidates + responsibility_lines)
+            skills_used = self.ai.extract_known_skills(block_text)
+            achievements = [
+                line for line in responsibilities
+                if re.search(r'\d+(?:\.\d+)?%|\b\d+[KMB]\+?\b|\$\s?\d+', line, re.IGNORECASE)
+            ]
+            confidence = 0.45
+            confidence += 0.20 if role != "Unknown Role" else 0
+            confidence += 0.10 if company != "Unknown Company" else 0
+            confidence += 0.20 if start_year and end_year else 0
+            confidence += 0.05 if responsibilities else 0
+
+            records.append({
+                "company": company,
+                "role": role,
+                "start_date": match.group("start").strip(),
+                "end_date": match.group("end").strip(),
+                "start_year": start_year,
+                "end_year": end_year,
+                "duration_years": duration_years,
+                "responsibilities": responsibilities,
+                "achievements": achievements,
+                "skills_used": skills_used,
+                "confidence": round(min(confidence, 1.0), 2),
+                "source_excerpt": " | ".join((candidates + [lines[line_index]])[-3:])[:240],
+            })
+            previous_boundary = line_index + 1
+
+        return records
+
+    @staticmethod
+    def seniority_from_years(years: float) -> str:
+        """Map verified working years to a general professional level."""
+        if years >= 10:
+            return "Staff/Principal"
+        if years >= 7:
+            return "Senior"
+        if years >= 5:
+            return "Mid-Senior"
+        if years >= 2:
+            return "Mid-Level"
+        if years >= 1:
+            return "Junior"
+        return "Entry-Level"
+
+    def _attach_skill_evidence(
+        self,
+        skills: Dict[str, List[Dict]],
+        employment_history: List[Dict],
+        text: str,
+    ) -> Dict[str, List[Dict]]:
+        """Attach professional/project evidence, duration, recency, and confidence."""
+        for category_skills in skills.values():
+            for skill_item in category_skills:
+                skill_name = skill_item.get("skill", "")
+                evidence = []
+                professional_years = 0.0
+                last_used_year = 0
+                for job in employment_history:
+                    if any(skill_name.lower() == used.lower() for used in job.get("skills_used", [])):
+                        evidence.append({
+                            "type": "employment",
+                            "role": job.get("role"),
+                            "company": job.get("company"),
+                            "date_range": f"{job.get('start_date')} - {job.get('end_date')}",
+                            "confidence": job.get("confidence", 0.5),
+                        })
+                        professional_years += job.get("duration_years", 0)
+                        last_used_year = max(last_used_year, job.get("end_year", 0))
+
+                if not evidence:
+                    match = re.search(re.escape(skill_name), text, re.IGNORECASE)
+                    if match:
+                        context = text[max(0, match.start() - 80): min(len(text), match.end() + 120)]
+                        evidence_type = "project" if re.search(r'\bproject\b', context, re.IGNORECASE) else "resume_mention"
+                        evidence.append({
+                            "type": evidence_type,
+                            "context": re.sub(r'\s+', ' ', context).strip()[:200],
+                            "confidence": 0.70 if evidence_type == "project" else 0.55,
+                        })
+
+                skill_item["evidence"] = evidence[:3]
+                skill_item["evidence_count"] = len(evidence)
+                skill_item["professional_years"] = round(professional_years, 1)
+                skill_item["last_used_year"] = last_used_year or None
+                skill_item["evidence_confidence"] = round(
+                    max((item.get("confidence", 0) for item in evidence), default=0), 2
+                )
+        return skills
+
+    @staticmethod
+    def calculate_profile_completeness(profile: Dict) -> Dict:
+        """Score actionable profile completeness across five equally weighted areas."""
+        contact = profile.get("contact_info", {})
+        history = profile.get("employment_history", [])
+        achievements = profile.get("achievements", [])
+        all_skills = [
+            skill for category in profile.get("skills_by_category", {}).values()
+            for skill in category if isinstance(skill, dict)
+        ]
+        contact_score = sum([
+            8 if contact.get("name") and contact.get("name") != "Candidate" else 0,
+            8 if contact.get("email") else 0,
+            4 if contact.get("phone") else 0,
+        ])
+        dated_jobs = sum(bool(job.get("start_date") and job.get("end_date")) for job in history)
+        timeline_score = min(20, (10 if history else 0) + (10 * dated_jobs / max(len(history), 1)))
+        achievement_score = min(20, len(achievements) / 3 * 20)
+        evidenced_skills = sum(bool(skill.get("evidence")) for skill in all_skills)
+        skill_score = min(20, evidenced_skills / max(len(all_skills), 1) * 20)
+        digital_score = min(20, len(contact.get("links", [])) / 2 * 20)
+        dimensions = {
+            "contact": round(contact_score),
+            "employment_timeline": round(timeline_score),
+            "quantified_achievements": round(achievement_score),
+            "skill_evidence": round(skill_score),
+            "digital_presence": round(digital_score),
+        }
+        missing = []
+        if contact_score < 20:
+            missing.append("Complete name, email, and phone details")
+        if timeline_score < 20:
+            missing.append("Verify roles, employers, and employment dates")
+        if achievement_score < 20:
+            missing.append("Add at least three quantified achievements")
+        if skill_score < 15:
+            missing.append("Connect important skills to work or project evidence")
+        if digital_score < 20:
+            missing.append("Add LinkedIn, GitHub, or portfolio links")
+        return {
+            "score": round(sum(dimensions.values())),
+            "dimensions": dimensions,
+            "missing_items": missing,
+        }
+
+    def build_target_role_profiles(self, profile: Dict, target_roles: List[str]) -> List[Dict]:
+        """Build role-specific readiness using relevant jobs and evidenced skills."""
+        history = profile.get("employment_history", [])
+        all_skills = [
+            skill.get("skill", "")
+            for category in profile.get("skills_by_category", {}).values()
+            for skill in category if isinstance(skill, dict)
+        ]
+        role_skill_map = {
+            "data": {"Python", "SQL", "Pandas", "NumPy", "Machine Learning", "Tableau", "Power BI"},
+            "machine learning": {"Python", "PyTorch", "TensorFlow", "Machine Learning", "Deep Learning", "Docker", "AWS"},
+            "ai": {"Python", "PyTorch", "TensorFlow", "LLM", "NLP", "Machine Learning", "Docker"},
+            "developer": {"Python", "Java", "JavaScript", "TypeScript", "SQL", "Docker", "Git"},
+            "cloud": {"AWS", "Azure", "GCP", "Docker", "Kubernetes", "Terraform", "Linux"},
+        }
+        results = []
+        total_years = profile.get("experience", {}).get("total_years", 0)
+        for target_role in target_roles:
+            role_lower = target_role.lower()
+            role_tokens = set(re.findall(r'[a-z]+', role_lower)) - {"senior", "junior", "lead", "engineer", "specialist"}
+            expected_skills = set()
+            for key, mapped_skills in role_skill_map.items():
+                if key in role_lower:
+                    expected_skills.update(mapped_skills)
+            relevant_roles = []
+            relevant_years = 0.0
+            for job in history:
+                job_tokens = set(re.findall(r'[a-z]+', job.get("role", "").lower()))
+                job_skills = {skill.lower() for skill in job.get("skills_used", [])}
+                expected_lower = {skill.lower() for skill in expected_skills}
+                if role_tokens & job_tokens or job_skills & expected_lower:
+                    relevant_roles.append(job.get("role", "Unknown Role"))
+                    relevant_years += job.get("duration_years", 0)
+            relevant_years = round(min(relevant_years, total_years), 1)
+            matched_skills = sorted(
+                skill for skill in all_skills
+                if skill.lower() in {expected.lower() for expected in expected_skills}
+            )
+            missing_skills = sorted(expected_skills - set(matched_skills))
+            skill_coverage = len(matched_skills) / max(len(expected_skills), 1)
+            experience_coverage = min(relevant_years / 3, 1.0)
+            readiness_score = round((skill_coverage * 0.60 + experience_coverage * 0.40) * 100)
+            results.append({
+                "target_role": target_role,
+                "relevant_years": relevant_years,
+                "total_working_years": total_years,
+                "relevant_roles": list(dict.fromkeys(relevant_roles)),
+                "matched_skills": matched_skills,
+                "missing_foundational_skills": missing_skills[:8],
+                "readiness_score": readiness_score,
+                "role_level": self.seniority_from_years(relevant_years),
+                "calculation_basis": "employment_role_and_evidenced_skill_overlap",
+            })
+        return results
 
     @staticmethod
     def _year_from_token(token: str, current_year: int) -> int:
@@ -545,6 +836,8 @@ class UltraIntelligentResumeAnalyzer:
         contact = self._extract_contact_info(text)
         skills = self.extract_skills_dynamically(text)
         exp_data = self._calculate_experience_robust(text)
+        employment_history = self._extract_employment_history(text)
+        skills = self._attach_skill_evidence(skills, employment_history, text)
         achievements = self._extract_achievements(text)
         
         # 2. Perform Advanced Analysis
@@ -567,6 +860,8 @@ class UltraIntelligentResumeAnalyzer:
             'experience': exp_data,
             'career_level': exp_data['seniority_level'],
             'career_stage': exp_data['career_stage'],
+            'career_level_basis': 'working_years',
+            'employment_history': employment_history,
             
             # Advanced Analysis
             'skill_diversity': diversity,
@@ -584,8 +879,10 @@ class UltraIntelligentResumeAnalyzer:
             
             # Metadata
             'analysis_timestamp': datetime.now().isoformat(),
-            'analysis_version': '2.0'
+            'analysis_version': '3.0'
         }
+
+        profile['profile_completeness'] = self.calculate_profile_completeness(profile)
         
         logger.info("✅ Resume analysis complete!")
         return profile

@@ -14,15 +14,41 @@ from collections import deque
 
 logger = logging.getLogger("app_logger")
 
-# Optional imports — camera features degrade gracefully
-try:
-    import numpy as np
-    import cv2
-    import mediapipe as mp
-    CAMERA_AVAILABLE = True
-except ImportError:
-    CAMERA_AVAILABLE = False
-    logger.info("Camera analysis unavailable: install mediapipe, opencv-python-headless, numpy")
+# Optional imports are loaded only when support is checked or the analyzer starts.
+np = None
+cv2 = None
+mp = None
+CAMERA_AVAILABLE = None
+CAMERA_UNAVAILABLE_REASON = ""
+
+
+def is_camera_available() -> bool:
+    """Validate both package presence and the legacy MediaPipe Solutions API."""
+    global np, cv2, mp, CAMERA_AVAILABLE, CAMERA_UNAVAILABLE_REASON
+    if CAMERA_AVAILABLE is not None:
+        return CAMERA_AVAILABLE
+
+    try:
+        import numpy as numpy_module
+        import cv2 as cv2_module
+        import mediapipe as mediapipe_module
+
+        solutions = getattr(mediapipe_module, "solutions", None)
+        if solutions is None or not hasattr(solutions, "face_mesh") or not hasattr(solutions, "pose"):
+            raise AttributeError(
+                "installed MediaPipe build does not provide solutions.face_mesh and solutions.pose"
+            )
+
+        np = numpy_module
+        cv2 = cv2_module
+        mp = mediapipe_module
+        CAMERA_AVAILABLE = True
+        CAMERA_UNAVAILABLE_REASON = ""
+    except (ImportError, AttributeError) as exc:
+        CAMERA_AVAILABLE = False
+        CAMERA_UNAVAILABLE_REASON = str(exc)
+        logger.info(f"Camera analysis unavailable: {exc}")
+    return CAMERA_AVAILABLE
 
 
 class CameraAnalyzer:
@@ -65,10 +91,10 @@ class CameraAnalyzer:
         Args:
             buffer_seconds: How many seconds of frame data to keep for session summary.
         """
-        if not CAMERA_AVAILABLE:
+        if not is_camera_available():
             raise ImportError(
-                "Camera dependencies not installed. "
-                "Run: pip install mediapipe opencv-python-headless numpy"
+                "Camera analysis is unavailable. "
+                f"{CAMERA_UNAVAILABLE_REASON or 'Install a MediaPipe build with the Solutions API.'}"
             )
 
         self.mp_face_mesh = mp.solutions.face_mesh

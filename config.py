@@ -16,6 +16,7 @@ LOG_DIR = BASE_DIR / "logs"
 RUNTIME_DIR = BASE_DIR / "runtime"
 TEMP_UPLOADS_DIR = RUNTIME_DIR / "temp_uploads"
 AUDIO_DIR = RUNTIME_DIR / "audio"
+SESSIONS_DIR = RUNTIME_DIR / "sessions"
 
 # Market Intelligence
 MARKET_SNAPSHOTS_DIR = BASE_DIR / "data" / "market_snapshots"
@@ -34,6 +35,7 @@ for directory in [
     RUNTIME_DIR,
     TEMP_UPLOADS_DIR,
     AUDIO_DIR,
+    SESSIONS_DIR,
     MARKET_SNAPSHOTS_DIR,
 ]:
     directory.mkdir(parents=True, exist_ok=True)

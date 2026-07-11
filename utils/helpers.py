@@ -4,8 +4,20 @@ Utility functions for printing banners, summaries, etc.
 """
 
 import pandas as pd
+import sys
 from typing import Dict, List
 from pathlib import Path
+
+
+def configure_console_encoding():
+    """Make Unicode CLI output reliable on legacy Windows code pages."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
 
 
 def print_banner():

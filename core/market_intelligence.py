@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from utils.logger import logger
+from config import MARKET_SNAPSHOTS_DIR, MAX_HISTORICAL_SNAPSHOTS
 
 try:
     from core.semantic_matcher import SemanticMatcher
@@ -49,23 +50,32 @@ class MarketIntelligenceEngine:
         "declining": -5.0,   # -5pp → declining
     }
 
-    # Salary regex patterns (supports USD, MYR, SGD, EUR, GBP ranges)
-    SALARY_PATTERNS = [
-        # "$80,000 - $120,000" or "$80K-$120K"
-        r'\$\s?([\d,]+)\s*[kK]?\s*[-–to]+\s*\$?\s*([\d,]+)\s*[kK]?',
-        # "RM 5,000 - RM 10,000" or "RM5000-RM10000"
-        r'RM\s?([\d,]+)\s*[-–to]+\s*RM?\s*([\d,]+)',
-        # "SGD 6000 - 12000"
-        r'SGD\s?([\d,]+)\s*[-–to]+\s*SGD?\s*([\d,]+)',
-        # "$120K", "$80,000" (single value)
-        r'\$\s?([\d,]+)\s*[kK]',
-        r'\$\s?([\d,]+)',
-        # "RM 8000" (single value)
-        r'RM\s?([\d,]+)',
-    ]
+    CURRENCY_MARKERS = {
+        "MYR": r"(?:MYR|RM)",
+        "SGD": r"(?:SGD|S\$)",
+        "USD": r"(?:USD|US\$|(?<![A-Z])\$)",
+        "GBP": r"(?:GBP|£)",
+        "EUR": r"(?:EUR|€)",
+        "AUD": r"(?:AUD|A\$)",
+        "CAD": r"(?:CAD|C\$)",
+        "INR": r"(?:INR|₹)",
+        "JPY": r"(?:JPY|¥)",
+    }
+
+    LOCATION_CURRENCY_TOKENS = {
+        "MYR": ("malaysia", "kuala lumpur", "selangor", "penang", "johor", "sabah", "sarawak", "putrajaya", "cyberjaya"),
+        "SGD": ("singapore",),
+        "GBP": ("united kingdom", "uk", "london", "england", "scotland", "wales"),
+        "EUR": ("europe", "germany", "france", "netherlands", "ireland", "spain", "italy", "belgium", "austria"),
+        "AUD": ("australia", "sydney", "melbourne", "brisbane", "perth"),
+        "CAD": ("canada", "toronto", "vancouver", "montreal", "ottawa"),
+        "INR": ("india", "bengaluru", "bangalore", "mumbai", "delhi", "hyderabad", "pune"),
+        "JPY": ("japan", "tokyo", "osaka"),
+        "USD": ("united states", "usa", "new york", "san francisco", "seattle", "california", "texas"),
+    }
 
     def __init__(self, snapshots_dir: Optional[Path] = None):
-        self.snapshots_dir = snapshots_dir or Path("data/market_snapshots")
+        self.snapshots_dir = Path(snapshots_dir) if snapshots_dir else MARKET_SNAPSHOTS_DIR
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
         self._matcher = None
 
@@ -205,7 +215,7 @@ class MarketIntelligenceEngine:
         trends.sort(key=lambda x: (-abs(x["delta"]), x["skill"]))
         return trends
 
-    def estimate_salary_signals(self, jobs: List[Dict]) -> Dict:
+    def estimate_salary_signals(self, jobs: List[Dict], location: str = "") -> Dict:
         """
         Extract salary numbers from job descriptions using regex.
 
@@ -214,39 +224,17 @@ class MarketIntelligenceEngine:
              "currency": "USD", "mentions": 12, "raw_values": [...]}
         """
         all_values = []
-        currency_counts = Counter()
+        currency = self.currency_for_location(location)
 
         for job in jobs:
             text = job.get("description", "") + " " + job.get("title", "")
-
-            for pattern in self.SALARY_PATTERNS:
-                matches = re.findall(pattern, text)
-                for match in matches:
-                    if isinstance(match, tuple):
-                        for val_str in match:
-                            val = self._parse_salary_value(val_str)
-                            if val and 1000 <= val <= 1_000_000:
-                                all_values.append(val)
-                    else:
-                        val = self._parse_salary_value(match)
-                        if val and 1000 <= val <= 1_000_000:
-                            all_values.append(val)
-
-            # Detect currency
-            if "RM" in text or "MYR" in text:
-                currency_counts["MYR"] += 1
-            elif "SGD" in text:
-                currency_counts["SGD"] += 1
-            elif "$" in text or "USD" in text:
-                currency_counts["USD"] += 1
+            all_values.extend(self._extract_currency_values(text, currency))
 
         if not all_values:
             return {
                 "min": 0, "max": 0, "median": 0,
-                "currency": "Unknown", "mentions": 0, "raw_values": [],
+                "currency": currency, "mentions": 0, "raw_values": [],
             }
-
-        currency = currency_counts.most_common(1)[0][0] if currency_counts else "Unknown"
 
         return {
             "min": int(min(all_values)),
@@ -272,7 +260,7 @@ class MarketIntelligenceEngine:
 
         skill_freq = self.compute_skill_frequency(jobs)
         demand_ranking = self.compute_skill_demand_ranking(jobs)
-        salary_signals = self.estimate_salary_signals(jobs)
+        salary_signals = self.estimate_salary_signals(jobs, location)
 
         snapshot = {
             "timestamp": datetime.now().isoformat(),
@@ -283,6 +271,8 @@ class MarketIntelligenceEngine:
             "demand_ranking": demand_ranking[:30],  # Top 30 for storage
             "salary_signals": salary_signals,
             "top_requirements": [r["skill"] for r in demand_ranking[:15]],
+            "data_quality": "verified_job_pages",
+            "contains_synthetic": False,
         }
 
         # Save to disk
@@ -302,7 +292,7 @@ class MarketIntelligenceEngine:
         logger.info(f"  💾 Snapshot saved: {filepath.name}")
 
         # Prune old snapshots (keep max 50)
-        self._prune_old_snapshots(max_keep=50)
+        self._prune_old_snapshots(max_keep=MAX_HISTORICAL_SNAPSHOTS)
 
     def _prune_old_snapshots(self, max_keep: int = 50):
         """Remove oldest snapshots if exceeding max_keep."""
@@ -375,11 +365,56 @@ class MarketIntelligenceEngine:
         if not val_str:
             return None
         cleaned = val_str.replace(",", "").replace(" ", "").strip()
+        is_thousands = cleaned.lower().endswith("k")
+        if is_thousands:
+            cleaned = cleaned[:-1]
         try:
             value = float(cleaned)
-            # Handle K notation
-            if value < 1000:
+            if is_thousands:
                 value *= 1000
             return int(value)
         except ValueError:
             return None
+
+    @classmethod
+    def currency_for_location(cls, location: str) -> str:
+        """Resolve the display/extraction currency from the user's selected location."""
+        normalized = re.sub(r"\s+", " ", (location or "").lower()).strip()
+        for currency, tokens in cls.LOCATION_CURRENCY_TOKENS.items():
+            if any(re.search(rf"\b{re.escape(token)}\b", normalized) for token in tokens):
+                return currency
+        return "Unknown"
+
+    @classmethod
+    def _extract_currency_values(cls, text: str, currency: str) -> List[int]:
+        """Extract only values explicitly denominated in the location's currency."""
+        marker = cls.CURRENCY_MARKERS.get(currency)
+        if not marker:
+            return []
+
+        number = r"([\d,]+(?:\.\d+)?)\s*([kK]?)"
+        range_pattern = re.compile(
+            rf"{marker}\s*{number}\s*(?:-|–|—|to)\s*(?:{marker}\s*)?{number}",
+            re.IGNORECASE,
+        )
+        single_pattern = re.compile(rf"{marker}\s*{number}", re.IGNORECASE)
+        values = []
+        range_spans = []
+
+        for match in range_pattern.finditer(text):
+            range_spans.append(match.span())
+            for value_group, suffix_group in ((1, 2), (3, 4)):
+                value = cls._parse_salary_value(
+                    f"{match.group(value_group)}{match.group(suffix_group)}"
+                )
+                if value and 1000 <= value <= 1_000_000:
+                    values.append(value)
+
+        for match in single_pattern.finditer(text):
+            if any(start <= match.start() < end for start, end in range_spans):
+                continue
+            value = cls._parse_salary_value(f"{match.group(1)}{match.group(2)}")
+            if value and 1000 <= value <= 1_000_000:
+                values.append(value)
+
+        return values

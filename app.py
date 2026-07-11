@@ -4,13 +4,14 @@ A Streamlit-based dashboard for the Resume Analyzer system.
 """
 
 import os
+import uuid
 from dotenv import load_dotenv
 
 load_dotenv()
 # 1. Suppress TensorFlow/Keras Warnings immediately
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3' 
 os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
-default_key = os.getenv("GROQ_API_KEY", "")
+server_groq_key = os.getenv("GROQ_API_KEY", "")
 
 import streamlit as st
 import pandas as pd
@@ -19,7 +20,8 @@ from pathlib import Path
 import shutil
 import json
 from datetime import datetime
-from config import TEMP_UPLOADS_DIR
+from utils.session_runtime import SessionRuntimePaths
+from utils.audio import read_audio_bytes, wav_duration_seconds
 
 # --- IMPORT CORE MODULES ---
 # Wrap imports in try/except to prevent crash if run from wrong directory
@@ -72,8 +74,11 @@ if 'analysis_complete' not in st.session_state:
 if 'resume_profile' not in st.session_state:
     st.session_state['resume_profile'] = None
 
-if not default_key and "GROQ_API_KEY" in st.secrets:
-    default_key = st.secrets["GROQ_API_KEY"]
+if not server_groq_key:
+    try:
+        server_groq_key = st.secrets.get("GROQ_API_KEY", "")
+    except FileNotFoundError:
+        server_groq_key = ""
     
 # NEW: Add these for the Mock Interviewer
 if 'interview_history' not in st.session_state:
@@ -141,14 +146,85 @@ def safe_json_parse(data):
     
     return {}
 
-def save_uploaded_file(uploadedfile):
+def save_uploaded_file(uploadedfile, uploads_dir: Path):
     """Helper to save uploaded file to disk so parser can read it."""
-    temp_dir = TEMP_UPLOADS_DIR
-    temp_dir.mkdir(exist_ok=True)
-    file_path = temp_dir / Path(uploadedfile.name).name
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    safe_suffix = Path(uploadedfile.name).suffix.lower()
+    file_path = uploads_dir / f"{uuid.uuid4().hex}{safe_suffix}"
     with open(file_path, "wb") as f:
         f.write(uploadedfile.getbuffer())
     return file_path
+
+
+def rebuild_skills_from_user_input(analyzer, skills_text, previous_skills):
+    """Rebuild categorized skills while retaining existing evidence where possible."""
+    requested = list(dict.fromkeys(
+        skill.strip() for skill in skills_text.split(',') if skill.strip()
+    ))
+    previous_by_name = {
+        item.get('skill', '').lower(): item
+        for category in previous_skills.values()
+        for item in category if isinstance(item, dict)
+    }
+    categorized = analyzer.ai.batch_classify_categories(requested)
+    rebuilt = {}
+    for category, skill_names in categorized.items():
+        rebuilt[category] = []
+        for skill_name in skill_names:
+            existing = previous_by_name.get(skill_name.lower(), {})
+            evidence = list(existing.get('evidence', []))
+            evidence.append({
+                'type': 'user_verified',
+                'confidence': 1.0,
+            })
+            rebuilt[category].append({
+                **existing,
+                'skill': skill_name,
+                'proficiency': existing.get('proficiency', 0.65),
+                'proficiency_level': existing.get('proficiency_level', 'Intermediate'),
+                'evidence': evidence,
+                'evidence_count': len(evidence),
+                'evidence_confidence': 1.0,
+                'verification_status': 'user_verified',
+            })
+    return rebuilt
+
+
+def recompute_profile_dependent_outputs(profile, jobs, api_key=None):
+    """Refresh matches, gaps, roadmap, and dependency graph after profile edits."""
+    matcher = IntelligentJobMatcher()
+    matches = [matcher.match_with_intelligent_insights(profile, job) for job in jobs]
+    quality_rank = {
+        'verified_job_page': 2,
+        'search_snippet_partial': 1,
+        'synthetic_demo': 0,
+    }
+    matches.sort(
+        key=lambda item: (
+            quality_rank.get(item.get('data_quality'), 0),
+            item.get('overall_score', 0),
+        ),
+        reverse=True,
+    )
+    gaps = SkillGapAnalyzer().analyze_gaps(profile, matches)
+    skills_to_learn = (
+        gaps.get('critical_gaps', [])[:5]
+        + gaps.get('medium_priority_gaps', [])[:3]
+    )
+    roadmap = LearningRoadmapGenerator(api_key=api_key).create_personalized_roadmap(
+        missing_skills=skills_to_learn,
+        resume_profile=profile,
+    )
+    severity = {
+        item.get('skill', ''): item.get('severity_score', 0)
+        for item in gaps.get('detailed_analysis', [])
+    }
+    dependency_chain = SkillDependencyResolver().build_dependency_chain(
+        missing_skills=skills_to_learn,
+        known_skills=CareerAnalysisPipeline._flatten_profile_skills(profile),
+        gap_severity=severity,
+    )
+    return matches, gaps, roadmap, dependency_chain
 
 # --- SESSION STATE INITIALIZATION ---
 if 'analysis_complete' not in st.session_state:
@@ -161,6 +237,10 @@ if 'matches' not in st.session_state:
     st.session_state['matches'] = None
 if 'roadmap' not in st.session_state:
     st.session_state['roadmap'] = None
+if 'runtime_session_id' not in st.session_state:
+    st.session_state['runtime_session_id'] = uuid.uuid4().hex
+
+session_paths = SessionRuntimePaths.create(st.session_state['runtime_session_id'])
 
 
 # --- SIDEBAR ---
@@ -172,28 +252,19 @@ with st.sidebar:
     
     # 1. API Configuration
     with st.expander("⚙️ Configuration", expanded=True):
-    # We set 'value' to default_key. 
-    # If the key exists in .env, it will be pre-filled (masked).
-    # If not, it will be empty.
         groq_key = st.text_input(
             "Groq API Key", 
-            value=default_key, 
+            value="",
             type="password", 
-            help="Required for AI Analysis. Loaded from .env if available."
+            help="Optional per-session override. Server-side keys are never sent to the browser."
         )
 
         if groq_key:
-            # Set the environment variable to whatever is in the box (auto or manual)
-            os.environ["GROQ_API_KEY"] = groq_key
-            
-            # Optional: Show a subtle indicator of where the key came from
-            if groq_key == default_key and default_key != "":
-                st.caption("✅ Loaded from environment/config")
-            else:
-                st.caption("✅ Using manually entered key")
-                
+            st.caption("✅ Using a key supplied only for this browser session")
+        elif server_groq_key:
+            st.caption("✅ Server-side AI is configured; the key remains hidden")
         else:
-            st.warning("⚠️ Please enter an API Key to proceed.")
+            st.info("AI writing and interview features require a Groq key; local analysis still works.")
 
     # 2. Resume Upload
     st.subheader("1. Upload Resume")
@@ -224,27 +295,31 @@ if not st.session_state['analysis_complete']:
     4. **Generate** a learning roadmap and cover letters.
     """)
 
+active_api_key = groq_key.strip() or server_groq_key
+
 if run_btn:
     if not uploaded_file:
         st.error("Please upload a resume first.")
-    elif not groq_key and "GROQ_API_KEY" not in os.environ:
-         st.error("Please provide a Groq API Key in configuration.")
     else:
         # Clear previous results
         st.session_state['analysis_complete'] = False
         
         # --- PROCESSING STATUS ---
         with st.status("🚀 Starting Career Analysis...", expanded=True) as status:
-            file_path = save_uploaded_file(uploaded_file)
-            keywords = [k.strip() for k in keywords_input.split(',')]
+            file_path = save_uploaded_file(uploaded_file, session_paths.uploads)
+            keywords = [k.strip() for k in keywords_input.split(',') if k.strip()]
 
-            pipeline = CareerAnalysisPipeline()
+            pipeline = CareerAnalysisPipeline(
+                output_dir=session_paths.output,
+                resume_versions_path=session_paths.resume_versions,
+                market_snapshots_dir=session_paths.market_snapshots,
+            )
             result = pipeline.run_resume_market_analysis(
                 resume_path=file_path,
                 keywords=keywords,
                 location=location_input,
                 max_jobs=10,
-                api_key=groq_key if groq_key else os.environ.get("GROQ_API_KEY"),
+                api_key=active_api_key or None,
                 progress=status.write,
             )
 
@@ -257,6 +332,7 @@ if run_btn:
             st.session_state['market_snapshot'] = result['market_snapshot']
             st.session_state['market_history'] = result['market_history']
             st.session_state['dependency_chain'] = result['dependency_chain']
+            st.session_state['data_provenance'] = result['data_provenance']
 
             status.write(f"✓ Found {len(result['jobs'])} relevant positions")
 
@@ -273,9 +349,225 @@ if st.session_state['analysis_complete']:
     profile = st.session_state['resume_profile']
     matches = st.session_state['matches']
     roadmap = st.session_state['roadmap']
+    data_provenance = st.session_state.get('data_provenance', {})
+
+    if data_provenance.get('synthetic_jobs', 0):
+        st.warning(
+            "⚠️ No verified job pages were available. Current matches use clearly labelled "
+            "synthetic demo data and are excluded from market intelligence and trend history."
+        )
+    elif data_provenance.get('partial_jobs', 0):
+        st.warning(
+            "⚠️ Some job pages blocked direct access. Those roles use search snippets, are "
+            "labelled Partial snippet, have scores capped at 60%, and are excluded from market trends."
+        )
     
     st.divider()
     st.header("👤 Your Professional Profile")
+
+    completeness = profile.get('profile_completeness', {})
+    if completeness:
+        completion_score = completeness.get('score', 0)
+        st.subheader("Profile Completeness")
+        st.progress(min(max(completion_score, 0), 100) / 100)
+        st.caption(f"{completion_score}/100 — based on contact details, employment timeline, achievements, skill evidence, and professional links")
+        if completeness.get('missing_items'):
+            with st.expander("Improve profile completeness"):
+                for item in completeness['missing_items']:
+                    st.markdown(f"- {item}")
+
+    target_profiles = profile.get('target_role_profiles', [])
+    if target_profiles:
+        st.subheader("Target-Role Readiness")
+        target_columns = st.columns(min(len(target_profiles), 3))
+        for index, role_profile in enumerate(target_profiles):
+            with target_columns[index % len(target_columns)]:
+                st.metric(
+                    role_profile.get('target_role', 'Target Role'),
+                    f"{role_profile.get('readiness_score', 0)}% ready",
+                    delta=f"{role_profile.get('relevant_years', 0)} relevant years",
+                    delta_color="off",
+                )
+                st.caption(f"Role-specific level: {role_profile.get('role_level', 'N/A')}")
+                if role_profile.get('matched_skills'):
+                    st.caption(f"Matched: {', '.join(role_profile['matched_skills'][:5])}")
+
+    employment_history = profile.get('employment_history', [])
+    if employment_history:
+        st.subheader("Professional Timeline")
+        for job in employment_history:
+            title = f"{job.get('role', 'Unknown Role')} · {job.get('company', 'Unknown Company')}"
+            with st.expander(
+                f"{title} — {job.get('start_date', '?')} to {job.get('end_date', '?')}"
+            ):
+                st.caption(
+                    f"{job.get('duration_years', 0)} years · extraction confidence "
+                    f"{job.get('confidence', 0):.0%}"
+                )
+                if job.get('skills_used'):
+                    st.markdown(f"**Skills evidenced:** {', '.join(job['skills_used'])}")
+                for responsibility in job.get('responsibilities', [])[:5]:
+                    st.markdown(f"- {responsibility}")
+
+    with st.expander("✏️ Review and correct extracted profile"):
+        st.caption("Corrections immediately refresh job matching, skill gaps, and learning recommendations.")
+        contact_info = profile.get('contact_info', {})
+        experience_info = profile.get('experience', {})
+        flattened_skills = [
+            item.get('skill', '')
+            for category in profile.get('skills_by_category', {}).values()
+            for item in category if isinstance(item, dict)
+        ]
+        history_rows = [
+            {
+                'Role': job.get('role', ''),
+                'Company': job.get('company', ''),
+                'Start': job.get('start_date', ''),
+                'End': job.get('end_date', ''),
+                'Duration Years': job.get('duration_years', 0),
+            }
+            for job in employment_history
+        ]
+        history_frame = pd.DataFrame(
+            history_rows,
+            columns=['Role', 'Company', 'Start', 'End', 'Duration Years'],
+        )
+
+        with st.form("profile_verification_form"):
+            verify_col1, verify_col2, verify_col3 = st.columns(3)
+            with verify_col1:
+                verified_name = st.text_input("Name", value=contact_info.get('name') or '')
+            with verify_col2:
+                verified_email = st.text_input("Email", value=contact_info.get('email') or '')
+            with verify_col3:
+                verified_phone = st.text_input("Phone", value=contact_info.get('phone') or '')
+            verified_years = st.number_input(
+                "Total working years",
+                min_value=0.0,
+                max_value=50.0,
+                value=float(experience_info.get('total_years', 0)),
+                step=0.5,
+                help="Use professional employment only; exclude education and personal projects.",
+            )
+            st.markdown("**Employment history**")
+            edited_history = st.data_editor(
+                history_frame,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                key="verified_employment_history",
+            )
+            verified_skills_text = st.text_area(
+                "Verified skills (comma separated)",
+                value=", ".join(flattened_skills),
+                height=100,
+            )
+            save_profile = st.form_submit_button(
+                "Save corrections and refresh analysis",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if save_profile:
+            analyzer = UltraIntelligentResumeAnalyzer()
+            updated_profile = json.loads(json.dumps(profile, default=str))
+            updated_contact = updated_profile.setdefault('contact_info', {})
+            updated_contact.update({
+                'name': verified_name.strip() or 'Candidate',
+                'email': verified_email.strip() or None,
+                'phone': verified_phone.strip() or None,
+            })
+            updated_experience = updated_profile.setdefault('experience', {})
+            updated_experience.update({
+                'total_years': float(verified_years),
+                'seniority_level': analyzer.seniority_from_years(float(verified_years)),
+                'career_stage': analyzer._determine_career_stage(float(verified_years)),
+                'calculation_source': 'user_verified',
+                'career_level_basis': 'working_years',
+            })
+            updated_profile['career_level'] = updated_experience['seniority_level']
+            updated_profile['career_stage'] = updated_experience['career_stage']
+            updated_profile['career_level_basis'] = 'working_years'
+
+            revised_history = []
+            for row_index, row in enumerate(edited_history.to_dict('records')):
+                if not any(str(value).strip() for value in row.values()):
+                    continue
+                previous = employment_history[row_index] if row_index < len(employment_history) else {}
+                revised_history.append({
+                    **previous,
+                    'role': str(row.get('Role', '')).strip() or 'Unknown Role',
+                    'company': str(row.get('Company', '')).strip() or 'Unknown Company',
+                    'start_date': str(row.get('Start', '')).strip(),
+                    'end_date': str(row.get('End', '')).strip(),
+                    'duration_years': float(row.get('Duration Years') or 0),
+                    'confidence': 1.0,
+                    'verification_status': 'user_verified',
+                })
+            updated_profile['employment_history'] = revised_history
+            updated_profile['skills_by_category'] = rebuild_skills_from_user_input(
+                analyzer,
+                verified_skills_text,
+                updated_profile.get('skills_by_category', {}),
+            )
+            updated_profile['total_skills'] = sum(
+                len(items) for items in updated_profile['skills_by_category'].values()
+            )
+            diversity = analyzer._analyze_skill_diversity(updated_profile['skills_by_category'])
+            updated_profile['skill_diversity'] = diversity
+            updated_profile['strengths'] = analyzer._derive_strengths(
+                updated_profile['skills_by_category'],
+                updated_experience,
+                updated_profile.get('achievements', []),
+            )
+            updated_profile['profile_summary'] = analyzer._generate_profile_summary(
+                updated_contact,
+                updated_experience,
+                updated_profile['skills_by_category'],
+                updated_profile.get('achievements', []),
+                diversity,
+            )
+            updated_profile['recommendations'] = analyzer._generate_recommendations({
+                'contact_info': updated_contact,
+                'experience': updated_experience,
+                'skills_by_category': updated_profile['skills_by_category'],
+                'skill_diversity': diversity,
+            })
+            target_roles = [role.strip() for role in keywords_input.split(',') if role.strip()]
+            updated_profile['target_role_profiles'] = analyzer.build_target_role_profiles(
+                updated_profile, target_roles
+            )
+            updated_profile['relevant_experience'] = {
+                item['target_role']: item['relevant_years']
+                for item in updated_profile['target_role_profiles']
+            }
+            updated_profile['profile_completeness'] = analyzer.calculate_profile_completeness(
+                updated_profile
+            )
+            updated_profile['verification_status'] = 'user_verified'
+            updated_profile['verified_at'] = datetime.now().isoformat()
+
+            refreshed_matches, refreshed_gaps, refreshed_roadmap, refreshed_dependencies = (
+                recompute_profile_dependent_outputs(
+                    updated_profile,
+                    st.session_state.get('scraped_jobs', []),
+                    active_api_key or None,
+                )
+            )
+            st.session_state['resume_profile'] = updated_profile
+            st.session_state['matches'] = refreshed_matches
+            st.session_state['gaps'] = refreshed_gaps
+            st.session_state['roadmap'] = refreshed_roadmap
+            st.session_state['dependency_chain'] = refreshed_dependencies
+            optimizer = ResumeVersionOptimizer(storage_path=session_paths.resume_versions)
+            version = optimizer.create_version(
+                updated_profile,
+                label="User Verified Profile",
+                resume_text=st.session_state.get('resume_text', ''),
+            )
+            optimizer.score_version(version['version_id'], refreshed_matches)
+            st.success("Profile corrections saved and dependent analysis refreshed.")
+            st.rerun()
     
     # === AI-GENERATED SUMMARY ===
     if profile.get('profile_summary'):
@@ -284,15 +576,19 @@ if st.session_state['analysis_complete']:
     st.markdown("###")  # Spacer
     # Top Stats Row
     col1, col2, col3, col4 = st.columns(4)
+    exp = profile.get('experience', {})
+    years = exp.get('total_years', 0) if isinstance(exp, dict) else 0
     
     with col1: 
         career_level = profile.get('career_level', 'N/A')
-        career_stage = profile.get('career_stage', '')
-        st.metric("Career Level", career_level, delta=career_stage, delta_color="off")
+        st.metric(
+            "Career Level",
+            career_level,
+            delta=f"Based on {years} working year{'s' if years != 1 else ''}",
+            delta_color="off",
+        )
     
     with col2:
-        exp = profile.get('experience', {})
-        years = exp.get('total_years', 0) if isinstance(exp, dict) else 0
         st.metric("Experience", f"{years} Year{'s' if years != 1 else ''}")
     
     with col3: 
@@ -335,6 +631,36 @@ if st.session_state['analysis_complete']:
                 st.success("⚖️ **Balanced Profile**\nGood breadth & depth")
             else:
                 st.warning("🌱 **Growing Profile**\nBuilding foundation")
+
+        evidenced_skills = [
+            item
+            for category in profile.get('skills_by_category', {}).values()
+            for item in category
+            if isinstance(item, dict) and item.get('evidence')
+        ]
+        if evidenced_skills:
+            with st.expander("🔎 View skill evidence, recency, and professional duration"):
+                for skill in sorted(
+                    evidenced_skills,
+                    key=lambda item: item.get('evidence_confidence', 0),
+                    reverse=True,
+                )[:20]:
+                    st.markdown(
+                        f"**{skill.get('skill')}** — confidence "
+                        f"{skill.get('evidence_confidence', 0):.0%}, "
+                        f"{skill.get('professional_years', 0)} professional years"
+                    )
+                    for evidence in skill.get('evidence', [])[:2]:
+                        if evidence.get('type') == 'employment':
+                            st.caption(
+                                f"Employment: {evidence.get('role')} at {evidence.get('company')} "
+                                f"({evidence.get('date_range')})"
+                            )
+                        else:
+                            st.caption(
+                                f"{evidence.get('type', 'resume mention').replace('_', ' ').title()}: "
+                                f"{evidence.get('context', 'User verified skill')[:160]}"
+                            )
     
     st.divider()
     
@@ -471,6 +797,11 @@ if st.session_state['analysis_complete']:
                     "Score": f"{m.get('overall_score', 0):.0%}",
                     "Company": m.get('company', 'N/A'),
                     "Title": m.get('job_title', 'N/A'),
+                    "Data": {
+                        "verified_job_page": "Verified page",
+                        "search_snippet_partial": "Partial snippet",
+                        "synthetic_demo": "Demo",
+                    }.get(m.get('data_quality'), "Unknown"),
                     "Missing": ", ".join(missing[:3])
                 })
             
@@ -489,7 +820,7 @@ if st.session_state['analysis_complete']:
                 target_job = matches[selected_idx]
                 
                 # API Key Check
-                active_key = groq_key if groq_key else os.environ.get("GROQ_API_KEY")
+                active_key = active_api_key
                 if not active_key:
                     st.error("API Key required.")
                     st.stop()
@@ -557,11 +888,11 @@ if st.session_state['analysis_complete']:
                 # Check Logic
                 if not st.session_state.get('resume_text'):
                     st.error("Please analyze your resume first.")
-                elif not groq_key and "GROQ_API_KEY" not in os.environ:
+                elif not active_api_key:
                     st.error("Please provide a Groq API Key in the sidebar.")
                 else:
                     # Get the key (either from input or env)
-                    active_key = groq_key if groq_key else os.environ.get("GROQ_API_KEY")
+                    active_key = active_api_key
                     
                     selected_job = job_options[selected_job_name]
                     
@@ -613,10 +944,9 @@ if st.session_state['analysis_complete']:
         st.header("🎤 AI Mock Interviewer")
         st.caption("Realistic, role-specific interview simulation with customizable focus and difficulty")
         
-        active_key = groq_key if groq_key else os.environ.get("GROQ_API_KEY")
+        active_key = active_api_key
         if not active_key:
-            st.warning("⚠️ Please enter your Groq API Key.")
-            st.stop() 
+            st.warning("⚠️ Enter a Groq API Key to start an interview. Other analysis tabs remain available.")
 
         # State Management
         if 'interview_active' not in st.session_state: 
@@ -646,11 +976,14 @@ if st.session_state['analysis_complete']:
         if 'session_report_data' not in st.session_state:
             st.session_state.session_report_data = None
         
-        try:
-            interviewer = MockInterviewer(api_key=active_key)
-        except Exception as e:
-            st.error(f"Init Error: {e}")
-            st.stop()
+        interviewer = None
+        if active_key:
+            try:
+                interviewer = MockInterviewer(api_key=active_key, audio_dir=session_paths.audio)
+            except Exception as e:
+                st.error(f"Init Error: {e}")
+        elif st.session_state.interview_active:
+            st.session_state.interview_active = False
 
         # Helper: Cleanup
         def cleanup_old_audio():
@@ -844,7 +1177,11 @@ if st.session_state['analysis_complete']:
                 else:
                     st.caption("Interview scoring will use speech + content analysis only")
             else:
-                st.info("💡 Camera monitoring unavailable. Install `mediapipe`, `opencv-python-headless`, `streamlit-webrtc` to enable.")
+                st.info(
+                    "💡 Camera monitoring unavailable. Install compatible `mediapipe`, "
+                    "`opencv-python-headless`, and `streamlit-webrtc` versions; the MediaPipe "
+                    "build must provide the Solutions Face Mesh and Pose APIs."
+                )
                 st.session_state.camera_enabled = False
             
             st.divider()
@@ -852,7 +1189,12 @@ if st.session_state['analysis_complete']:
             # === START BUTTON ===
             st.info("💡 **Pro Tip:** Have specific examples from your experience ready. Use the STAR method for behavioral questions (Situation, Task, Action, Result).")
             
-            if st.button("🚀 Start Interview Session", type="primary", use_container_width=True):
+            if st.button(
+                "🚀 Start Interview Session",
+                type="primary",
+                use_container_width=True,
+                disabled=interviewer is None,
+            ):
                 st.session_state.interview_active = True
                 st.session_state.selected_interview_job = selected_job_data
                 
@@ -1201,19 +1543,20 @@ if st.session_state['analysis_complete']:
                     with st.spinner("🎧 Analyzing your response..."):
                         st.session_state.last_processed_audio = audio_value
                         
+                        # Read once so transcription and duration analysis use identical bytes.
+                        audio_bytes = read_audio_bytes(audio_value)
+
                         # 1. Transcribe
-                        user_text = interviewer.transcribe_audio(audio_value)
+                        user_text = interviewer.transcribe_audio(audio_bytes)
                         
                         if user_text.startswith("Error"):
                             st.error(user_text)
                             st.stop()
                         
-                        # 2. Estimate audio duration from audio bytes
-                        audio_bytes = audio_value.read() if hasattr(audio_value, 'read') else audio_value
-                        if hasattr(audio_value, 'seek'):
-                            audio_value.seek(0)
-                        # Rough WAV duration estimate: (bytes - 44 header) / (sample_rate * channels * bytes_per_sample)
-                        audio_duration_sec = max(1.0, (len(audio_bytes) - 44) / (16000 * 1 * 2))
+                        # 2. Compute duration from the WAV header instead of a byte-size guess.
+                        audio_duration_sec = wav_duration_seconds(audio_bytes)
+                        if audio_duration_sec <= 0:
+                            st.warning("Audio duration could not be read; pace scoring is omitted for this answer.")
                         
                         # 3. Speech analytics
                         speech_result = speech_analyzer.analyze(user_text, audio_duration_sec)
@@ -1278,6 +1621,12 @@ if st.session_state['analysis_complete']:
         
         snapshot = st.session_state.get('market_snapshot', {})
         historical = st.session_state.get('market_history', [])
+
+        if snapshot.get('data_quality') == 'no_verified_jobs':
+            st.warning(
+                "Market intelligence is unavailable because no verified full job pages were retrieved. "
+                "Synthetic demo jobs are intentionally excluded from these analytics."
+            )
         
         if snapshot:
             # Summary metrics
@@ -1288,10 +1637,11 @@ if st.session_state['analysis_complete']:
                 st.metric("Skills Detected", len(snapshot.get('skill_frequency', {})))
             with mi_col3:
                 salary = snapshot.get('salary_signals', {})
+                salary_currency = salary.get('currency', 'Unknown')
                 if salary.get('mentions', 0) > 0:
-                    st.metric("Median Salary", f"{salary['currency']} {salary['median']:,}")
+                    st.metric(f"Median Salary ({salary_currency})", f"{salary['median']:,}")
                 else:
-                    st.metric("Salary Data", "No data")
+                    st.metric(f"Median Salary ({salary_currency})", "No data")
             with mi_col4:
                 st.metric("Snapshots Saved", len(historical))
             
@@ -1327,7 +1677,7 @@ if st.session_state['analysis_complete']:
             if len(historical) >= 2:
                 st.subheader("📈 Historical Trends")
                 
-                market_engine = MarketIntelligenceEngine()
+                market_engine = MarketIntelligenceEngine(snapshots_dir=session_paths.market_snapshots)
                 ts_df = market_engine.analyze_time_series(historical)
                 
                 if ts_df is not None:
@@ -1422,7 +1772,7 @@ if st.session_state['analysis_complete']:
         st.header("🧪 Resume Lab")
         st.caption("Track and compare multiple resume versions — A/B experimentation for your career")
         
-        optimizer = ResumeVersionOptimizer()
+        optimizer = ResumeVersionOptimizer(storage_path=session_paths.resume_versions)
         versions = optimizer.get_version_history()
         
         if versions:

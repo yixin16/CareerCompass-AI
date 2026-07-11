@@ -29,12 +29,13 @@ from core.resume_parser import ResumeParser
 from core.cover_letter_generator import CoverLetterGenerator # AI Writer
 from core.pipeline import CareerAnalysisPipeline
 from utils.report_generator import ReportGenerator           # CSV/JSON
-from utils.helpers import print_banner, print_summary
+from utils.helpers import configure_console_encoding, print_banner, print_summary
 
 
 def main():
     """Main execution flow."""
-    
+    configure_console_encoding()
+
     # Print welcome banner
     print_banner()
     

@@ -4,6 +4,7 @@ import asyncio
 import edge_tts
 import uuid
 import sys
+from pathlib import Path
 import nest_asyncio
 from gtts import gTTS 
 from config import AUDIO_DIR
@@ -25,12 +26,13 @@ except ImportError:
 
 
 class MockInterviewer:
-    def __init__(self, api_key):
+    def __init__(self, api_key, audio_dir=None):
         if not api_key:
             raise ValueError("API Key missing.")
         self.client = Groq(api_key=api_key)
         self.llm_model = "llama-3.3-70b-versatile" 
         self.stt_model = "whisper-large-v3-turbo"
+        self.audio_dir = Path(audio_dir) if audio_dir else AUDIO_DIR
 
     def transcribe_audio(self, audio_bytes):
         try:
@@ -473,8 +475,8 @@ Now, analyze the conversation history and generate the NEXT question that:
         """
         Generates audio with validation.
         """
-        AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-        filename = str(AUDIO_DIR / f"audio_{uuid.uuid4().hex[:8]}.mp3")
+        self.audio_dir.mkdir(parents=True, exist_ok=True)
+        filename = str(self.audio_dir / f"audio_{uuid.uuid4().hex[:8]}.mp3")
         
         # Try EdgeTTS first
         try:

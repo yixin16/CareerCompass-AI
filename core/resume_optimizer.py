@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from utils.logger import logger
+from config import RESUME_VERSIONS_FILE, MAX_RESUME_VERSIONS
 
 
 class ResumeVersionOptimizer:
@@ -20,7 +21,7 @@ class ResumeVersionOptimizer:
     """
 
     def __init__(self, storage_path: Optional[Path] = None):
-        self.storage_path = storage_path or Path("data/resume_versions.json")
+        self.storage_path = Path(storage_path) if storage_path else RESUME_VERSIONS_FILE
         self.storage_path.parent.mkdir(parents=True, exist_ok=True)
         self._versions = None  # Lazy-loaded cache
 
@@ -250,9 +251,8 @@ class ResumeVersionOptimizer:
     def _save_versions(self, versions: List[Dict]):
         """Persist versions to JSON file."""
         # Enforce max versions
-        max_versions = 20
-        if len(versions) > max_versions:
-            versions = versions[-max_versions:]
+        if len(versions) > MAX_RESUME_VERSIONS:
+            versions = versions[-MAX_RESUME_VERSIONS:]
 
         self._versions = versions
 

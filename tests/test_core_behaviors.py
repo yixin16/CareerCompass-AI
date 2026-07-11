@@ -88,6 +88,127 @@ def test_resume_analyzer_uses_full_year_ranges(monkeypatch):
     assert result["seniority_level"] in {"Mid-Senior", "Senior"}
 
 
+def test_resume_experience_uses_work_section_not_education_dates(monkeypatch):
+    from core import resume_analyzer
+
+    monkeypatch.setattr(resume_analyzer, "SemanticMatcher", DummySemanticMatcher)
+    analyzer = resume_analyzer.UltraIntelligentResumeAnalyzer()
+    result = analyzer._calculate_experience_robust(
+        """EDUCATION
+Bachelor of Engineering
+2010 - 2014
+
+WORK EXPERIENCE
+Software Engineer
+2022 - 2024
+
+SKILLS
+Python SQL AWS Docker Kubernetes PyTorch
+"""
+    )
+
+    assert result["total_years"] == 2
+    assert result["seniority_level"] == "Mid-Level"
+    assert result["calculation_source"] == "work_experience_section"
+    assert result["career_level_basis"] == "working_years"
+
+
+def test_candidate_career_level_is_derived_from_working_years(monkeypatch):
+    from core import resume_analyzer
+
+    monkeypatch.setattr(resume_analyzer, "SemanticMatcher", DummySemanticMatcher)
+    profile = resume_analyzer.UltraIntelligentResumeAnalyzer().analyze_resume(
+        """Test Candidate
+WORK EXPERIENCE
+Junior Engineer
+2024 - 2025
+
+SKILLS
+Python SQL AWS Docker Kubernetes PyTorch
+"""
+    )
+
+    assert profile["experience"]["total_years"] == 1
+    assert profile["career_level"] == "Junior"
+    assert profile["career_level_basis"] == "working_years"
+
+
+def test_resume_experience_ignores_education_dates_without_section_heading(monkeypatch):
+    from core import resume_analyzer
+
+    monkeypatch.setattr(resume_analyzer, "SemanticMatcher", DummySemanticMatcher)
+    result = resume_analyzer.UltraIntelligentResumeAnalyzer()._calculate_experience_robust(
+        """Bachelor of Engineering, Example University, 2010 - 2014
+Software Engineer, Example Corp, 2022 - 2024
+Python SQL AWS
+"""
+    )
+
+    assert result["total_years"] == 2
+    assert result["seniority_level"] == "Mid-Level"
+
+
+def test_profile_contains_structured_employment_and_skill_evidence(monkeypatch):
+    from core import resume_analyzer
+
+    monkeypatch.setattr(resume_analyzer, "SemanticMatcher", DummySemanticMatcher)
+    profile = resume_analyzer.UltraIntelligentResumeAnalyzer().analyze_resume(
+        """Test Candidate
+test@example.com
+WORK EXPERIENCE
+Software Engineer
+Example Corp
+2022 - 2024
+- Built Python and SQL data services on AWS.
+- Improved deployment performance by 40%.
+
+SKILLS
+Python, SQL, AWS
+"""
+    )
+
+    assert len(profile["employment_history"]) == 1
+    job = profile["employment_history"][0]
+    assert job["role"] == "Software Engineer"
+    assert job["company"] == "Example Corp"
+    assert job["duration_years"] == 2
+    assert set(job["skills_used"]) >= {"Python", "SQL", "AWS"}
+    python_skill = next(
+        item for category in profile["skills_by_category"].values()
+        for item in category if item["skill"] == "Python"
+    )
+    assert python_skill["evidence"][0]["type"] == "employment"
+    assert python_skill["professional_years"] == 2
+    assert profile["profile_completeness"]["score"] > 0
+
+
+def test_target_role_profile_calculates_relevant_experience(monkeypatch):
+    from core import resume_analyzer
+
+    monkeypatch.setattr(resume_analyzer, "SemanticMatcher", DummySemanticMatcher)
+    analyzer = resume_analyzer.UltraIntelligentResumeAnalyzer()
+    profile = analyzer.analyze_resume(
+        """Test Candidate
+WORK EXPERIENCE
+Software Engineer
+Example Corp
+2021 - 2024
+- Built Python and SQL machine learning pipelines on AWS.
+
+SKILLS
+Python SQL AWS PyTorch
+"""
+    )
+
+    readiness = analyzer.build_target_role_profiles(profile, ["Machine Learning Engineer"])[0]
+
+    assert readiness["target_role"] == "Machine Learning Engineer"
+    assert readiness["relevant_years"] == 3
+    assert readiness["role_level"] == "Mid-Level"
+    assert "Python" in readiness["matched_skills"]
+    assert 0 <= readiness["readiness_score"] <= 100
+
+
 def test_resume_analyzer_extracts_known_skills_before_semantic_guessing(monkeypatch):
     from core import resume_analyzer
 

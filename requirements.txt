@@ -34,11 +34,14 @@ langchain-groq>=0.1.5
 langgraph>=0.2.0
 edge-tts>=6.1.0
 gTTS>=2.5.0
+nest-asyncio>=1.6.0
 
 # Interview analytics (optional — camera monitoring)
-mediapipe>=0.10.0
+# 0.10.30+ builds may omit the Solutions Face Mesh/Pose API used here.
+mediapipe>=0.10.0,<0.10.30
 opencv-python-headless>=4.8.0
 streamlit-webrtc>=0.47.0
+av>=10.0.0
 
 # Charts for session reports
 plotly>=5.18.0

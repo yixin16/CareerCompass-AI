@@ -24,10 +24,11 @@ except ImportError:
         pass
 
 try:
-    from core.camera_analyzer import CameraAnalyzer, CAMERA_AVAILABLE
+    from core.camera_analyzer import CameraAnalyzer, is_camera_available
 except ImportError:
-    CAMERA_AVAILABLE = False
     CameraAnalyzer = None
+    def is_camera_available():
+        return False
 
 
 class InterviewVideoProcessor(VideoProcessorBase):
@@ -48,7 +49,7 @@ class InterviewVideoProcessor(VideoProcessorBase):
         self._lock = threading.Lock()
 
         # Initialize camera analyzer
-        if CAMERA_AVAILABLE:
+        if is_camera_available():
             try:
                 self._analyzer = CameraAnalyzer()
                 logger.info("📸 CameraAnalyzer initialized in video processor")
@@ -110,4 +111,4 @@ class InterviewVideoProcessor(VideoProcessorBase):
 
 def is_camera_supported() -> bool:
     """Check if all camera dependencies are available."""
-    return WEBRTC_AVAILABLE and CAMERA_AVAILABLE
+    return WEBRTC_AVAILABLE and is_camera_available()

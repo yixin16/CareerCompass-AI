@@ -27,8 +27,15 @@ ProgressCallback = Optional[Callable[[str], None]]
 class CareerAnalysisPipeline:
     """Runs the resume -> jobs -> matches -> gaps -> roadmap workflow."""
 
-    def __init__(self, output_dir: Path = OUTPUT_DIR):
+    def __init__(
+        self,
+        output_dir: Path = OUTPUT_DIR,
+        resume_versions_path: Optional[Path] = None,
+        market_snapshots_dir: Optional[Path] = None,
+    ):
         self.output_dir = Path(output_dir)
+        self.resume_versions_path = Path(resume_versions_path) if resume_versions_path else None
+        self.market_snapshots_dir = Path(market_snapshots_dir) if market_snapshots_dir else None
 
     def run_resume_market_analysis(
         self,
@@ -49,9 +56,16 @@ class CareerAnalysisPipeline:
         emit("🧠 AI analyzing skills & experience...")
         analyzer = UltraIntelligentResumeAnalyzer()
         profile = analyzer.analyze_resume(resume_text)
+        profile["target_role_profiles"] = analyzer.build_target_role_profiles(
+            profile, keywords
+        )
+        profile["relevant_experience"] = {
+            item["target_role"]: item["relevant_years"]
+            for item in profile["target_role_profiles"]
+        }
 
         emit("📝 Saving resume version...")
-        version_optimizer = ResumeVersionOptimizer()
+        version_optimizer = ResumeVersionOptimizer(storage_path=self.resume_versions_path)
         current_version = version_optimizer.create_version(
             profile,
             label="Uploaded Resume",
@@ -69,6 +83,12 @@ class CareerAnalysisPipeline:
         market_history = []
         dependency_chain = {}
 
+        data_provenance = {
+            "verified_jobs": sum(job.get("data_quality") == "verified_job_page" for job in jobs),
+            "partial_jobs": sum(job.get("data_quality") == "search_snippet_partial" for job in jobs),
+            "synthetic_jobs": sum(bool(job.get("is_synthetic", False)) for job in jobs),
+        }
+
         if jobs:
             emit("🤝 Calculating match scores...")
             matcher = IntelligentJobMatcher()
@@ -76,7 +96,18 @@ class CareerAnalysisPipeline:
                 matcher.match_with_intelligent_insights(profile, job)
                 for job in jobs
             ]
-            matches.sort(key=lambda x: x.get("overall_score", 0), reverse=True)
+            quality_rank = {
+                "verified_job_page": 2,
+                "search_snippet_partial": 1,
+                "synthetic_demo": 0,
+            }
+            matches.sort(
+                key=lambda x: (
+                    quality_rank.get(x.get("data_quality"), 0),
+                    x.get("overall_score", 0),
+                ),
+                reverse=True,
+            )
 
             version_optimizer.score_version(current_version["version_id"], matches)
 
@@ -95,9 +126,36 @@ class CareerAnalysisPipeline:
             )
 
             emit("📈 Computing market intelligence...")
-            market_engine = MarketIntelligenceEngine()
-            market_snapshot = market_engine.generate_market_snapshot(jobs, keywords, location)
-            market_history = market_engine.load_historical_snapshots(keywords, location)
+            verified_jobs = [
+                job for job in jobs
+                if job.get("data_quality") == "verified_job_page"
+            ]
+            if verified_jobs:
+                market_engine = MarketIntelligenceEngine(snapshots_dir=self.market_snapshots_dir)
+                market_snapshot = market_engine.generate_market_snapshot(
+                    verified_jobs, keywords, location
+                )
+                market_history = market_engine.load_historical_snapshots(keywords, location)
+            else:
+                emit("⚠️ Partial and demo jobs excluded from market intelligence and trend history.")
+                market_snapshot = {
+                    "timestamp": None,
+                    "keywords": keywords,
+                    "location": location,
+                    "total_jobs": 0,
+                    "skill_frequency": {},
+                    "demand_ranking": [],
+                    "salary_signals": {
+                        "min": 0,
+                        "max": 0,
+                        "median": 0,
+                        "currency": MarketIntelligenceEngine.currency_for_location(location),
+                        "mentions": 0,
+                        "raw_values": [],
+                    },
+                    "top_requirements": [],
+                    "data_quality": "no_verified_jobs",
+                }
 
             emit("🗺️ Building skill dependency graph...")
             known_skills = self._flatten_profile_skills(profile)
@@ -118,7 +176,8 @@ class CareerAnalysisPipeline:
             skills_by_category = profile.get("skills_by_category", {})
             if skills_by_category:
                 visualizer.generate_skill_radar(skills_by_category)
-            visualizer.generate_market_wordcloud(jobs)
+            if verified_jobs:
+                visualizer.generate_market_wordcloud(verified_jobs)
 
         return {
             "resume_text": resume_text,
@@ -131,6 +190,7 @@ class CareerAnalysisPipeline:
             "market_snapshot": market_snapshot,
             "market_history": market_history,
             "dependency_chain": dependency_chain,
+            "data_provenance": data_provenance,
         }
 
     @staticmethod
