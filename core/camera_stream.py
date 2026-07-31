@@ -24,11 +24,17 @@ except ImportError:
         pass
 
 try:
-    from core.camera_analyzer import CameraAnalyzer, is_camera_available
+    from core.camera_analyzer import (
+        CameraAnalyzer,
+        get_camera_unavailable_reason,
+        is_camera_available,
+    )
 except ImportError:
     CameraAnalyzer = None
     def is_camera_available():
         return False
+    def get_camera_unavailable_reason():
+        return "Camera analysis dependencies are not installed."
 
 
 class InterviewVideoProcessor(VideoProcessorBase):
@@ -112,3 +118,9 @@ class InterviewVideoProcessor(VideoProcessorBase):
 def is_camera_supported() -> bool:
     """Check if all camera dependencies are available."""
     return WEBRTC_AVAILABLE and is_camera_available()
+
+
+def camera_support_reason() -> str:
+    if not WEBRTC_AVAILABLE:
+        return "streamlit-webrtc or its video dependencies are not installed."
+    return get_camera_unavailable_reason()

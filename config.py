@@ -3,6 +3,7 @@ Configuration Settings
 Global settings for file paths, scanning parameters, and matching weights
 """
 
+import os
 from pathlib import Path
 
 # ==========================================
@@ -64,7 +65,15 @@ INCLUDE_SYNTHETIC_JOBS = True
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/91.0.4472.124 Safari/537.36"
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Local-first semantic model policy. Set CAREERCOMPASS_ALLOW_MODEL_DOWNLOAD=1
+# explicitly when the first run is allowed to download model artifacts.
+EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+ALLOW_EMBEDDING_MODEL_DOWNLOAD = (
+    os.getenv("CAREERCOMPASS_ALLOW_MODEL_DOWNLOAD", "0").strip().lower()
+    in {"1", "true", "yes", "on"}
 )
 
 # ==========================================

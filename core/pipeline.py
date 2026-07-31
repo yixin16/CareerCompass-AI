@@ -56,6 +56,8 @@ class CareerAnalysisPipeline:
         emit("🧠 AI analyzing skills & experience...")
         analyzer = UltraIntelligentResumeAnalyzer()
         profile = analyzer.analyze_resume(resume_text)
+        if hasattr(analyzer, "recompute_professional_experience"):
+            profile = analyzer.recompute_professional_experience(profile, resume_text)
         profile["target_role_profiles"] = analyzer.build_target_role_profiles(
             profile, keywords
         )

@@ -4,7 +4,10 @@ Combines High-Performance Batch Processing with granular helper methods.
 """
 
 import re
+from difflib import SequenceMatcher
 from typing import List, Tuple, Union, Dict
+
+from config import ALLOW_EMBEDDING_MODEL_DOWNLOAD, EMBEDDING_MODEL_NAME
 from utils.logger import logger
 
 try:
@@ -33,6 +36,14 @@ def _ensure_embedding_dependencies():
         torch = torch_module
         SentenceTransformer = sentence_transformer_cls
         util = sentence_transformer_util
+
+
+def _resolve_local_embedding_model(model_name: str) -> str:
+    """Resolve a cached Hugging Face snapshot without performing network access."""
+    from huggingface_hub import snapshot_download
+
+    repository = model_name if "/" in model_name else f"sentence-transformers/{model_name}"
+    return snapshot_download(repo_id=repository, local_files_only=True)
 
 class SemanticMatcher:
     _instance = None
@@ -68,24 +79,43 @@ class SemanticMatcher:
         if cls._instance is None:
             cls._instance = super(SemanticMatcher, cls).__new__(cls)
             cls._instance.known_skill_map, cls._instance.known_skill_categories = cls._build_known_skill_index()
-            _ensure_embedding_dependencies()
-            logger.info("🧠 Loading Neural Network (all-MiniLM-L6-v2)...")
-            cls._instance.model = SentenceTransformer('all-MiniLM-L6-v2')
-            
-            # --- Pre-compute Embeddings for Speed ---
-            logger.info("⚡ Pre-computing Vector Anchors...")
-            
-            # 1. Technical Skill Anchors
-            cls._instance.skill_anchor_embs = cls._instance.model.encode(
-                cls.ANCHORS['technical_skill'], convert_to_tensor=True
-            )
-            
-            # 2. Category Anchors
             cls._instance.cat_keys = list(cls.ANCHORS['categories'].keys())
-            cls._instance.cat_embs = cls._instance.model.encode(
-                list(cls.ANCHORS['categories'].values()), convert_to_tensor=True
-            )
-            logger.info("✅ AI Model & Vectors Ready.")
+            cls._instance.model = None
+            cls._instance.skill_anchor_embs = None
+            cls._instance.cat_embs = None
+            cls._instance.embedding_available = False
+            cls._instance.model_mode = "deterministic_lexical"
+            try:
+                _ensure_embedding_dependencies()
+                policy = "download-enabled" if ALLOW_EMBEDDING_MODEL_DOWNLOAD else "local cache only"
+                logger.info(
+                    f"Loading semantic model ({EMBEDDING_MODEL_NAME}; {policy})..."
+                )
+                model_reference = (
+                    EMBEDDING_MODEL_NAME
+                    if ALLOW_EMBEDDING_MODEL_DOWNLOAD
+                    else _resolve_local_embedding_model(EMBEDDING_MODEL_NAME)
+                )
+                cls._instance.model = SentenceTransformer(model_reference)
+
+                logger.info("Pre-computing vector anchors...")
+                cls._instance.skill_anchor_embs = cls._instance.model.encode(
+                    cls.ANCHORS['technical_skill'], convert_to_tensor=True
+                )
+                cls._instance.cat_embs = cls._instance.model.encode(
+                    list(cls.ANCHORS['categories'].values()), convert_to_tensor=True
+                )
+                cls._instance.embedding_available = True
+                cls._instance.model_mode = "local_embeddings"
+                logger.info("Semantic model and vectors ready.")
+            except Exception as exc:
+                cls._instance.model = None
+                cls._instance.skill_anchor_embs = None
+                cls._instance.cat_embs = None
+                logger.warning(
+                    "Local semantic model unavailable; continuing immediately with "
+                    f"deterministic taxonomy and lexical matching ({type(exc).__name__})."
+                )
         return cls._instance
 
     @classmethod
@@ -182,10 +212,31 @@ class SemanticMatcher:
         return found
 
     def get_embedding(self, text: str):
+        if not self.embedding_available:
+            raise RuntimeError("Embedding model is unavailable in deterministic lexical mode")
         return self.model.encode(text, convert_to_tensor=True)
+
+    @staticmethod
+    def _lexical_similarity(text1: str, text2: str) -> float:
+        """Conservative deterministic similarity used when local embeddings are unavailable."""
+        left = re.sub(r'[^a-z0-9+#.]+', ' ', str(text1 or '').lower()).strip()
+        right = re.sub(r'[^a-z0-9+#.]+', ' ', str(text2 or '').lower()).strip()
+        if not left or not right:
+            return 0.0
+        if left == right:
+            return 1.0
+        left_tokens = set(left.split())
+        right_tokens = set(right.split())
+        union = left_tokens | right_tokens
+        jaccard = len(left_tokens & right_tokens) / len(union) if union else 0.0
+        sequence = SequenceMatcher(None, left, right).ratio()
+        containment = 0.88 if left in right or right in left else 0.0
+        return round(min(max((sequence * 0.55) + (jaccard * 0.45), containment), 1.0), 4)
 
     def get_similarity(self, text1: str, text2: str) -> float:
         """Get semantic similarity (0.0 to 1.0) between two texts."""
+        if not self.embedding_available:
+            return self._lexical_similarity(text1, text2)
         emb1 = self.get_embedding(text1)
         emb2 = self.get_embedding(text2)
         return float(util.pytorch_cos_sim(emb1, emb2)[0])
@@ -200,6 +251,13 @@ class SemanticMatcher:
         known_category = self.known_skill_categories.get(canonical.lower())
         if known_category:
             return known_category
+
+        if not self.embedding_available:
+            category_scores = {
+                category: self._lexical_similarity(canonical, anchor)
+                for category, anchor in self.ANCHORS['categories'].items()
+            }
+            return max(category_scores, key=category_scores.get)
 
         # Encode the single skill
         skill_emb = self.model.encode(canonical, convert_to_tensor=True)
@@ -218,6 +276,13 @@ class SemanticMatcher:
         Finds the best matching string in a list of options.
         """
         if not options: return None, 0.0
+
+        if not self.embedding_available:
+            scored_options = [
+                (option, self._lexical_similarity(query, option)) for option in options
+            ]
+            best_option, best_score = max(scored_options, key=lambda item: item[1])
+            return (best_option, best_score) if best_score >= threshold else (None, best_score)
         
         query_emb = self.model.encode(query, convert_to_tensor=True)
         option_embs = self.model.encode(options, convert_to_tensor=True)
@@ -255,6 +320,11 @@ class SemanticMatcher:
                 unknown_candidates.append(candidate)
 
         if not unknown_candidates:
+            return valid_skills
+
+        if not self.embedding_available:
+            # Taxonomy-first fallback is intentionally conservative: unknown phrases
+            # are not promoted to skills without a local semantic model.
             return valid_skills
 
         candidate_embs = self.model.encode(unknown_candidates, convert_to_tensor=True)
@@ -295,6 +365,11 @@ class SemanticMatcher:
                 unknown_skills.append(canonical)
 
         if unknown_skills:
+            if not self.embedding_available:
+                for skill in unknown_skills:
+                    category = self.classify_category(skill)
+                    categorized[category].append(skill)
+                return categorized
             skill_embs = self.model.encode(unknown_skills, convert_to_tensor=True)
             scores = util.pytorch_cos_sim(skill_embs, self.cat_embs)
             best_category_indices = torch.argmax(scores, dim=1)

@@ -38,7 +38,7 @@ nest-asyncio>=1.6.0
 
 # Interview analytics (optional — camera monitoring)
 # 0.10.30+ builds may omit the Solutions Face Mesh/Pose API used here.
-mediapipe>=0.10.0,<0.10.30
+mediapipe==0.10.21
 opencv-python-headless>=4.8.0
 streamlit-webrtc>=0.47.0
 av>=10.0.0

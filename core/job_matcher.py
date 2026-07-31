@@ -155,26 +155,168 @@ class IntelligentJobMatcher:
             'total_reqs': len(required)
         }
 
-    def calculate_experience_match(self, resume_years: int, job_desc: str) -> Dict:
-        """
-        Simple heuristic to determine experience match based on job description text.
-        """
-        req_years_match = re.search(r'(\d+)\+?\s*years?', job_desc.lower())
-        req_years = int(req_years_match.group(1)) if req_years_match else 0
-        
-        if req_years == 0:
-            return {'score': 1.0, 'years_analysis': "Not specified"}
-        
-        diff = resume_years - req_years
-        
-        if diff >= 0:
-            return {'score': 1.0, 'years_analysis': f"Meets requirement ({req_years}+ years)"}
-        elif diff >= -1:
-            return {'score': 0.8, 'years_analysis': f"Slightly below ({req_years} years required)"}
-        elif diff >= -3:
-            return {'score': 0.5, 'years_analysis': f"Below requirement ({req_years} years required)"}
+    @staticmethod
+    def _title_tokens(value: str) -> set:
+        return set(re.findall(r'[a-z]+', str(value or '').lower())) - {
+            'senior', 'junior', 'lead', 'staff', 'principal', 'engineer',
+            'developer', 'specialist', 'associate', 'the', 'and',
+        }
+
+    def _closest_target_profile(self, resume_profile: Dict, job_title: str):
+        candidates = resume_profile.get('target_role_profiles', []) or []
+        if not candidates:
+            return None, 0.0
+        scored = [
+            (candidate, float(self.ai.get_similarity(job_title, candidate.get('target_role', '')) or 0))
+            for candidate in candidates
+        ]
+        return max(scored, key=lambda item: item[1])
+
+    def _professional_skill_names(self, resume_profile: Dict) -> set:
+        names = set()
+        for category in resume_profile.get('skills_by_category', {}).values():
+            for item in category:
+                if not isinstance(item, dict):
+                    continue
+                if any(evidence.get('type') == 'employment' for evidence in item.get('evidence', [])):
+                    canonical = self.ai.normalize_skill(item.get('skill', '')) or item.get('skill', '')
+                    if canonical:
+                        names.add(str(canonical).lower())
+        return names
+
+    @staticmethod
+    def _years_fit_score(relevant_years: float, required_years: int) -> float:
+        if required_years == 0:
+            return 1.0
+        difference = float(relevant_years or 0) - required_years
+        if difference >= 0:
+            return 1.0
+        if difference >= -1:
+            return 0.8
+        if difference >= -3:
+            return 0.5
+        return 0.2
+
+    def calculate_experience_match(
+        self,
+        resume_profile_or_years,
+        job_desc: str,
+        job_title: str = '',
+        required_skills: List[str] = None,
+    ) -> Dict:
+        """Match relevant duration, role scope, and professional technology evidence."""
+        req_years_match = re.search(
+            r'(\d+)(?:\s*(?:-|to)\s*\d+)?\+?\s*years?',
+            str(job_desc or '').lower(),
+        )
+        required_years = int(req_years_match.group(1)) if req_years_match else 0
+
+        # Retain the public years-only call for older integrations.
+        if not isinstance(resume_profile_or_years, dict):
+            relevant_years = float(resume_profile_or_years or 0)
+            years_fit = self._years_fit_score(relevant_years, required_years)
+            return {
+                'score': years_fit,
+                'required_years': required_years,
+                'relevant_years': relevant_years,
+                'years_fit': years_fit,
+                'role_scope_alignment': None,
+                'professional_technology_alignment': None,
+                'years_analysis': (
+                    'Not specified' if required_years == 0
+                    else f"Relevant experience: {relevant_years:g} years; requirement: {required_years}+ years"
+                ),
+                'calculation_basis': 'legacy_years_only',
+            }
+
+        resume_profile = resume_profile_or_years
+        total_years = float(resume_profile.get('experience', {}).get('total_years', 0) or 0)
+        history = resume_profile.get('employment_history', []) or []
+        required_skills = required_skills or []
+        required_normalized = {
+            str(self.ai.normalize_skill(skill) or skill).lower() for skill in required_skills
+        }
+        title_tokens = self._title_tokens(job_title)
+        relevant_jobs = []
+        for job in history:
+            role_overlap = title_tokens & self._title_tokens(job.get('role', ''))
+            job_skills = {
+                str(self.ai.normalize_skill(skill) or skill).lower()
+                for skill in job.get('skills_used', [])
+            }
+            if role_overlap or (required_normalized and job_skills & required_normalized):
+                relevant_jobs.append(job)
+
+        closest_target, target_similarity = self._closest_target_profile(resume_profile, job_title)
+        direct_relevant_years = min(
+            sum(float(job.get('duration_years', 0) or 0) for job in relevant_jobs),
+            total_years,
+        )
+        target_relevant_years = (
+            float(closest_target.get('relevant_years', 0) or 0)
+            if closest_target and target_similarity >= 0.45 else 0.0
+        )
+        if history:
+            relevant_years = min(max(direct_relevant_years, target_relevant_years), total_years)
         else:
-            return {'score': 0.2, 'years_analysis': f"Significant gap ({req_years} years required)"}
+            # Older profiles may have a verified total without structured roles.
+            relevant_years = total_years
+        years_fit = self._years_fit_score(relevant_years, required_years)
+
+        scope_scores = [
+            float(job.get('role_scope_score', 0) or 0) for job in relevant_jobs
+        ]
+        if closest_target and target_similarity >= 0.45:
+            scope_scores.append(float(closest_target.get('role_scope_score', 0) or 0))
+        if scope_scores:
+            role_scope_alignment = max(scope_scores) / 100
+        else:
+            maturity_scope = resume_profile.get('experience', {}).get(
+                'professional_maturity', {}
+            ).get('components', {}).get('role_scope')
+            role_scope_alignment = float(maturity_scope or 0) / 100
+
+        professional_skills = self._professional_skill_names(resume_profile)
+        matched_professional = sorted(required_normalized & professional_skills)
+        if required_normalized:
+            technology_alignment = len(matched_professional) / len(required_normalized)
+        elif closest_target and target_similarity >= 0.45:
+            technology_alignment = float(closest_target.get('technical_depth_score', 0) or 0) / 100
+        elif relevant_jobs:
+            technology_alignment = max(
+                float(job.get('technology_evidence_score', 0) or 0) for job in relevant_jobs
+            ) / 100
+        else:
+            technology_alignment = 0.0
+
+        score = (
+            years_fit * 0.50
+            + min(max(role_scope_alignment, 0.0), 1.0) * 0.25
+            + min(max(technology_alignment, 0.0), 1.0) * 0.25
+        )
+        years_analysis = (
+            'No explicit years requirement; relevant professional evidence was assessed.'
+            if required_years == 0
+            else f"Relevant experience: {relevant_years:g} years; requirement: {required_years}+ years"
+        )
+        return {
+            'score': round(score, 3),
+            'required_years': required_years,
+            'relevant_years': round(relevant_years, 1),
+            'years_fit': round(years_fit, 3),
+            'role_scope_alignment': round(role_scope_alignment, 3),
+            'professional_technology_alignment': round(technology_alignment, 3),
+            'matched_professional_skills': matched_professional,
+            'relevant_roles': [job.get('role', 'Unknown Role') for job in relevant_jobs],
+            'closest_target_role': closest_target.get('target_role') if closest_target else None,
+            'years_analysis': years_analysis,
+            'breakdown': {
+                'required_relevant_years_fit': round(years_fit * 0.50, 3),
+                'relevant_role_scope': round(role_scope_alignment * 0.25, 3),
+                'professional_technology_alignment': round(technology_alignment * 0.25, 3),
+            },
+            'calculation_basis': 'relevant_years_role_scope_and_professional_technology',
+        }
 
     def _generate_insights(self, skill_res: Dict) -> Dict:
         """Generate human-readable insights for the report."""
@@ -235,20 +377,36 @@ class IntelligentJobMatcher:
         # 2. Calculate Skill Match
         skill_res = self.calculate_skill_match(resume_profile, job_reqs)
         
-        # 3. Calculate Experience Match
-        # Safe get for nested dicts
-        exp_data = resume_profile.get('experience', {})
-        if isinstance(exp_data, dict):
-            resume_years = exp_data.get('total_years', 0)
-        else:
-            resume_years = 0 # Fallback
-            
-        exp_res = self.calculate_experience_match(resume_years, job_desc)
+        # 3. Calculate evidence-aware Experience Match
+        exp_res = self.calculate_experience_match(
+            resume_profile,
+            job_desc,
+            job_title,
+            job_reqs.get('required_skills', []),
+        )
         
-        # 4. Semantic Title Match 
-        career_level = resume_profile.get('career_level', 'Mid-Level')
-        candidate_title_proxy = f"{career_level} Developer"
-        title_sim = self.ai.get_similarity(job_title, candidate_title_proxy)
+        # 4. Semantic Title Match against real employment and selected target roles.
+        candidate_titles = [
+            item.get('target_role', '')
+            for item in resume_profile.get('target_role_profiles', [])
+            if item.get('target_role')
+        ]
+        candidate_titles.extend(
+            job_item.get('role', '')
+            for job_item in resume_profile.get('employment_history', [])
+            if job_item.get('role') and job_item.get('role') != 'Unknown Role'
+        )
+        candidate_titles = list(dict.fromkeys(candidate_titles))
+        if candidate_titles:
+            title_candidates = [
+                (title, float(self.ai.get_similarity(job_title, title) or 0))
+                for title in candidate_titles
+            ]
+            candidate_title_proxy, title_sim = max(title_candidates, key=lambda item: item[1])
+        else:
+            candidate_title_proxy = 'Candidate professional profile'
+            title_sim = float(self.ai.get_similarity(job_title, candidate_title_proxy) or 0)
+        title_sim = min(max(title_sim, 0.0), 1.0)
         
         # 5. Final Weighted Score
         raw_final_score = (
@@ -292,7 +450,10 @@ class IntelligentJobMatcher:
 
         return {
             'job_title': job_title,
-            'company': job.get('company', 'Unknown'),
+            'company': job.get('company') or 'Employer not disclosed',
+            'company_source': job.get('company_source', 'not_disclosed'),
+            'company_confidence': float(job.get('company_confidence', 0.0) or 0.0),
+            'company_inferred': bool(job.get('company_inferred', False)),
             'location': job.get('location', 'N/A'),
             'url': job.get('url', '#'),
             'source': job.get('source', 'Unknown'),
@@ -312,6 +473,7 @@ class IntelligentJobMatcher:
             'title_match': {
                 'score': round(title_sim, 3),
                 'candidate_title_proxy': candidate_title_proxy,
+                'candidate_titles_considered': candidate_titles,
             },
             'score_breakdown': {
                 'skills': round(skill_res['score'] * self.weights.get('skills', 0.60), 3),

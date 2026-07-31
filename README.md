@@ -41,7 +41,9 @@ CareerCompass AI is a local-first Streamlit platform that turns a resume into a 
 - **End-to-end career workflow:** Covers analysis, matching, gap diagnosis, upskilling, documents, and interview practice in a single app.
 - **Multimodal AI experience:** Text, voice, speech analytics, and optional webcam feedback combine into one interactive interview simulator.
 - **Provenance-aware recommendations:** Verified pages feed market analytics; blocked snippets provide capped, provisional matches; partial and demo data are kept out of trend history.
+- **Evidence-based employer identity:** Company names are recovered from the strongest available structured page, listing card, search title, snippet, page metadata, or public URL evidence, with source and confidence shown separately.
 - **Engineering depth:** Shared pipeline orchestration, taxonomy-first matching, lazy model loading, runtime artifact hygiene, and test coverage make this more than a UI demo.
+- **Calm, responsive interface:** A minimalist visual system, clear data hierarchy, mobile-safe layouts, sticky career-tool navigation, visible focus states, and reduced-motion support keep dense analysis readable.
 - **Recruiter-visible polish:** Screenshots, dashboards, reports, cover letters, PDFs, and score explanations make the output tangible and easy to evaluate at a glance.
 
 ## Feature Highlights
@@ -49,17 +51,19 @@ CareerCompass AI is a local-first Streamlit platform that turns a resume into a 
 ### Resume & Profile Analysis
 - Validates skills against a curated taxonomy, alias list, regex heuristics, and semantic similarity.
 - Estimates proficiency from surrounding resume context, such as years of experience, seniority language, and project verbs.
-- Extracts achievements, digital presence, and employment timelines; career level is derived strictly from calculated working years, not from skill breadth or tech stack.
-- Links skills to employment evidence, professional duration, recency, and extraction confidence.
-- Separates total working experience from target-role-relevant experience and reports readiness for each selected role.
-- Scores profile completeness and lets users correct contact details, employment records, experience, and skills before refreshing all downstream recommendations.
+- Extracts achievements, digital presence, and employment timelines; calendar working years remain a factual metric while career level uses a conservative, deterministic evidence model.
+- Scores professional maturity from timeline (45%), role scope (25%), work-evidenced technology depth (20%), and demonstrated impact (10%).
+- Links skills to dated employment evidence, professional duration, recency, and extraction confidence; general skill-list breadth cannot create seniority, while project/certification support is capped at five technical-depth points.
+- Separates total working experience from target-role-relevant experience and reports readiness and hybrid role level for each selected role.
+- Lets users correct contact details, employment records, role-specific skills, responsibilities, achievements, experience, and skills before refreshing matches, gaps, and the roadmap.
 
 ### Market Intelligence & Job Matching
-- Searches LinkedIn, JobStreet, Indeed, and Glassdoor via DuckDuckGo dorking.
+- Searches LinkedIn, JobStreet, Indeed, and Glassdoor via public listing discovery and DuckDuckGo dorking.
+- Preserves richer duplicate metadata and recovers employer names without replacing known listing-card evidence with poorer search results.
 - Fetches and validates complete schema.org job descriptions before ranking them.
 - Falls back to blocked search snippets as capped, partial matches when full pages are inaccessible.
 - Uses clearly labelled synthetic demo templates only when neither verified nor usable partial results are available.
-- Scores jobs on a `skills` (60%) / `title` (20%) / `experience` (20%) weighting.
+- Scores jobs on a `skills` (60%) / `title` (20%) / `experience` (20%) weighting; experience itself combines relevant years (50%), role scope (25%), and professional technology alignment (25%).
 - Returns matched skills, missing skills, score breakdowns, action items, and market gap severity.
 
 ### Roadmap, Documents & Interview Practice
@@ -67,6 +71,7 @@ CareerCompass AI is a local-first Streamlit platform that turns a resume into a 
 - Generates transfer-learning roadmap advice with deterministic fallback resources.
 - Tailors resumes into ATS-oriented PDFs and writes researched, company-aware cover letters.
 - Runs voice-based mock interviews with LLM scoring, speech metrics, and optional camera posture/eye-contact signals.
+- Loads the optional WebRTC/MediaPipe camera runtime only after camera feedback is enabled, keeping the normal dashboard startup path lightweight.
 
 ## Product Tour
 
@@ -110,6 +115,8 @@ Voice answers are transcribed, evaluated, scored, and summarized into an end-of-
 - **Webcam** (optional, for body language scoring)
 
 Without `GROQ_API_KEY`, some deterministic/fallback paths still run, but roadmap generation, resume tailoring, cover letters, transcription, and interview questions all require Groq access.
+
+Semantic matching is local-first. The app uses a cached `all-MiniLM-L6-v2` snapshot when available and otherwise fails fast to deterministic taxonomy/lexical matching. To permit a one-time model download explicitly, set `CAREERCOMPASS_ALLOW_MODEL_DOWNLOAD=1` before starting the app.
 
 ### Installation
 
@@ -173,7 +180,7 @@ The lightweight test suite uses dummy semantic matchers, so it never downloads o
 1. In the sidebar, enter your **Groq API key** (auto-loaded from `.env` if set).
 2. Upload your resume (PDF, DOCX, or TXT).
 3. Set your **job keywords** (e.g., `Data Scientist, ML Engineer`) and **location**.
-4. Click **🚀 Run Analysis**.
+4. Click **🚀 Analyze resume & market**.
 5. Review the profile summary, skill distribution, strengths, and recommendations.
 
 ### Step 2 — Verify Your Professional Profile
@@ -193,13 +200,13 @@ The profile dashboard distinguishes extracted information from information you h
 ### Step 4 — Review Job Matches (Tab: 💼 Job Matches)
 - Browse ranked job opportunities with match scores.
 - See exactly which skills you have and which are missing for each job.
-- Read the **Data** column before acting on a role:
+- Read the **Listing quality** and **Confidence** columns before acting on a role:
 
 | Label | Meaning | Included in market intelligence? |
 |---|---|---|
-| Verified page | Complete schema.org job posting was retrieved | Yes |
-| Partial snippet | Direct page was unavailable; matching uses a search snippet and is capped at 60% | No |
-| Demo | Clearly labelled synthetic fallback, not a real vacancy | No |
+| ● Verified | Complete schema.org job posting was retrieved | Yes |
+| ◐ Partial | Direct page was unavailable; matching uses a search snippet and is capped at 60% | No |
+| ○ Demo | Clearly labelled synthetic fallback, not a real vacancy | No |
 
 - **AI Resume Tailor** — select any job, click "✨ Generate Tailored Resume PDF," and download an ATS-optimized resume.
 
@@ -338,7 +345,7 @@ graph TB
         A["Resume (PDF/DOCX/TXT)"] -->|"pdfminer / python-docx"| B["Raw Text"]
         B -->|"Taxonomy + Regex"| C["Structured Profile JSON"]
         C -->|"Taxonomy + SentenceTransformer"| D["Canonical Skills + Embeddings"]
-        E["Job Keywords + Location"] -->|"DuckDuckGo Dorking"| F["Live Job Listings"]
+        E["Job Keywords + Location"] -->|"Public Pages + Search Discovery"| F["Live Job Listings"]
         F -->|"Snippet Extraction"| G["Job Requirement Texts"]
         G -->|"Batch Embedding"| H["Market Vectors"]
     end
@@ -442,7 +449,7 @@ CareerCompass-AI/
 
 - **Shared orchestration:** `core/pipeline.py` centralizes the resume-to-market workflow so the Streamlit and CLI paths reuse the same analysis logic.
 - **Taxonomy-first matching:** `core/semantic_matcher.py` normalizes known skills and aliases before falling back to embedding similarity.
-- **Lazy ML loading:** `sentence-transformers` and `torch` load only when `SemanticMatcher()` is instantiated, keeping tests and lightweight imports fast.
+- **Lazy, offline-safe ML loading:** `sentence-transformers` and `torch` load only when `SemanticMatcher()` is instantiated. Cached model files are resolved with `local_files_only=True`; an incomplete cache falls back immediately to deterministic taxonomy/lexical matching instead of retrying the network.
 - **Deterministic tests:** `tests/` covers core matching along with session isolation, audio timing, job provenance, demo-data exclusion, Windows encoding, and camera compatibility — all without downloading the transformer model.
 - **Runtime hygiene:** Uploads, generated audio, logs, reports, snapshots, and resume-version history live in ignored runtime paths unless intentionally committed.
 
@@ -466,9 +473,9 @@ The static files under `data/` — `skill_categories.py`, `skill_ontology.py`, a
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | AI writing/interview is unavailable | `GROQ_API_KEY` is missing | Add it to `.env`, Streamlit secrets, or enter a per-session override. Server keys are never prefilled into the browser. |
-| First analysis is slow | First transformer model load/download | Let the first run finish; subsequent calls reuse the lazy singleton. |
+| Semantic model is unavailable | The local transformer cache is missing or incomplete | The app continues in deterministic lexical mode. Set `CAREERCOMPASS_ALLOW_MODEL_DOWNLOAD=1` for one trusted run if downloads are permitted. |
 | Some jobs show "Partial snippet" | A job board returned 403/429 or otherwise blocked full-page validation | The match stays provisional and capped at 60%; partial jobs are excluded from market trends. |
-| Camera tab is unavailable | Dependencies are missing, or MediaPipe lacks the legacy Solutions API | Install the pinned requirements; this implementation requires `mediapipe<0.10.30`. |
+| Camera tab is unavailable | Dependencies are missing, or MediaPipe lacks the legacy Solutions API | Install the pinned requirements; this implementation uses `mediapipe==0.10.21`. Newer builds such as 0.10.33 no longer expose the required `solutions` namespace. |
 | PDF export is blank | `xhtml2pdf` failed to render malformed generated content | Retry tailoring, or inspect the generated profile structure. |
 
 ## Module-by-Module Breakdown
@@ -517,15 +524,28 @@ get_similarity(text1, text2)          # Pairwise cosine score (0.0–1.0)
    - Uses regex to cast a broader net, then validates unknown candidates with `batch_filter_skills()` at a semantic threshold ≥ 0.40.
    - Assigns categories with `batch_classify_categories()` — Programming/Data/Cloud/Web/Soft Skills.
    - `_estimate_proficiency_enhanced()` checks a ±100-character window around each skill mention for keywords like "advanced" or "5+ years," returning a score of 0.5–1.0 and a label (Beginner/Intermediate/Expert).
-3. **`_calculate_experience_robust()`** — Isolates the work-experience section, excludes education/project dates, merges overlapping employment ranges, falls back to explicit work-experience statements, and maps working years to seniority labels.
-4. **`_extract_employment_history()`** — Builds dated role/company records with responsibilities, achievements, skills used, duration, source excerpts, and extraction confidence.
-5. **`_attach_skill_evidence()`** — Links skills to employment or resume evidence and calculates professional years, recency, and confidence.
-6. **`build_target_role_profiles()`** — Calculates role-specific relevant experience, matched/missing skills, readiness, and seniority for each selected target role.
-7. **`calculate_profile_completeness()`** — Scores contact details, timeline quality, quantified achievements, skill evidence, and professional links.
-8. **`_extract_achievements()`** — Regex for `N%`, `$N`, `NM users` patterns with surrounding context.
-9. **`_analyze_skill_diversity()`** — Classifies the profile as Specialist / Generalist / Broad Explorer.
-10. **`_generate_profile_summary()`** — Produces a human-readable 3–5 sentence AI-style summary.
-11. **`_generate_recommendations()`** — Rule-based, actionable tips on career growth, branding, and experience.
+3. **`_calculate_experience_robust()`** — Isolates the work-experience section, excludes education/project dates, merges overlapping employment ranges, falls back to explicit work-experience statements, and preserves the years-only result as `timeline_seniority_level`.
+4. **`_extract_employment_history()`** — Builds dated role/company records with responsibilities, achievements, skills used, duration, source excerpts, extraction confidence, employment type, and deterministic scope/impact signals.
+5. **`_attach_skill_evidence()`** — Links skills to employment, project, certification, or resume evidence and calculates professional years, recency, and confidence.
+6. **`calculate_technology_depth()`** — Scores the strongest eight work-evidenced skills from 55% professional duration (two-year cap per skill), 25% evidence confidence, and 20% recency. Breadth and multi-domain influence are capped; projects/certifications add no more than five points.
+7. **`calculate_professional_maturity()`** — Produces an explainable 0–100 score using 45% timeline, 25% role scope, 20% technical depth, and 10% impact. Internship scope/impact use a `0.60` multiplier, and duration guards prevent short careers from being over-promoted.
+8. **`build_target_role_profiles()`** — Calculates role-specific readiness from relevant duration (30%), expected-skill coverage (30%), professionally evidenced target-stack depth (25%), and relevant responsibility/impact alignment (15%). Role level uses the same hybrid model restricted to relevant jobs and technologies.
+9. **`calculate_profile_completeness()`** — Scores contact details, timeline quality, quantified achievements, skill evidence, and professional links.
+10. **`_extract_achievements()`** — Regex for `N%`, `$N`, `NM users` patterns with surrounding context.
+11. **`_analyze_skill_diversity()`** — Classifies the profile as Specialist / Generalist / Broad Explorer.
+12. **`_generate_profile_summary()`** — Produces a human-readable 3–5 sentence AI-style summary using the hybrid career level.
+13. **`_generate_recommendations()`** — Rule-based, actionable tips on career growth, branding, and experience.
+
+**Professional-maturity level mapping:**
+
+| Maturity score | Displayed level |
+|---:|---|
+| `<30` | Entry-Level |
+| `30–54` | Junior |
+| `55–69` | Mid-Level |
+| `70–79` | Mid-Senior |
+| `80–89` | Senior |
+| `90+` | Staff/Principal |
 
 **Output JSON profile:**
 ```json
@@ -535,11 +555,24 @@ get_similarity(text1, text2)          # Pairwise cosine score (0.0–1.0)
     "Data & AI": [{"skill": "PyTorch", "proficiency": 0.92, "proficiency_level": "Expert", "professional_years": 3.5, "last_used_year": 2026, "evidence_confidence": 0.9}]
   },
   "total_skills": 38,
-  "experience": { "total_years": 4, "seniority_level": "Mid-Level", "career_level_basis": "working_years" },
-  "employment_history": [{"role": "ML Engineer", "company": "Example", "duration_years": 3.5, "confidence": 0.9}],
-  "target_role_profiles": [{"target_role": "ML Engineer", "relevant_years": 3.5, "readiness_score": 82}],
+  "experience": {
+    "total_years": 4,
+    "seniority_level": "Mid-Level",
+    "timeline_seniority_level": "Mid-Level",
+    "professional_maturity": {
+      "overall_score": 66.5,
+      "level": "Mid-Level",
+      "components": {"timeline": 65, "role_scope": 62, "technical_depth": 76, "impact": 48},
+      "calculation_basis": "hybrid_professional_evidence",
+      "explanations": ["Timeline contributes 45% from 4 verified working years."]
+    },
+    "career_level_basis": "hybrid_professional_evidence"
+  },
+  "employment_history": [{"role": "ML Engineer", "company": "Example", "duration_years": 3.5, "employment_type": "full_time", "role_scope_score": 62, "impact_score": 48, "technology_evidence_score": 76}],
+  "target_role_profiles": [{"target_role": "ML Engineer", "relevant_years": 3.5, "readiness_score": 82, "experience_score": 100, "role_scope_score": 62, "technical_depth_score": 76, "impact_score": 48, "role_level_basis": "hybrid_professional_evidence_restricted_to_target"}],
   "profile_completeness": {"score": 85, "missing_items": ["Add a portfolio or professional profile link"]},
   "career_level": "Mid-Level",
+  "career_level_basis": "hybrid_professional_evidence",
   "skill_diversity": { "profile_type": "Full-Stack / Generalist", ... },
   "achievements": [{ "metric": "40%", "context": "..." }],
   "strengths": ["Seasoned Professional with 4+ years..."],
@@ -551,22 +584,26 @@ get_similarity(text1, text2)          # Pairwise cosine score (0.0–1.0)
 ---
 
 ### `core/job_scraper.py` — Live Market Intelligence
-**Role:** Harvests real job listings from the open web without getting blocked.
+**Role:** Discovers public job listings, handles blocked pages conservatively, and preserves the strongest accessible metadata.
 
 **Strategy — "search engine dorking":**
 Direct API access to job boards is blocked, so DuckDuckGo is used to search within specific domain namespaces instead:
 ```
 # Example dork query:
 site:linkedin.com/jobs/view "Data Scientist" Malaysia
-site:jobstreet.com.my "Machine Learning Engineer" Malaysia
+site:my.jobstreet.com/job/ "Machine Learning Engineer" Malaysia
 site:malaysia.indeed.com "Python Developer" Malaysia
 site:glassdoor.com "AI Engineer" Malaysia
 ```
-- Fetches the top 6 results per keyword per platform.
+- Uses current `my.jobstreet.com/job/<id>` vacancy URLs and rejects aggregate JobStreet search pages.
+- Fetches public JobStreet result cards when accessible, with current-domain DuckDuckGo discovery as a fallback.
+- Fetches the top search results per keyword per platform.
 - Fetches each destination and prefers complete schema.org `JobPosting` descriptions.
 - Retains usable snippets as `search_snippet_partial` when a page returns 403/429 or stays unavailable after one retry.
 - Opens a per-run domain circuit after the first 403/429 to avoid repeatedly hitting a blocked host.
-- Records source, retrieval timestamp, description source, and data-quality provenance.
+- Recovers employer identity from schema.org, explicit listing cards, visible page metadata, search-result titles, selected snippets, and LinkedIn URL slugs in descending confidence order.
+- Merges duplicate discoveries field by field so a richer company name or longer snippet is not overwritten by a poorer result.
+- Records source, retrieval timestamp, description source, data quality, `company_source`, `company_confidence`, and whether the employer name was inferred.
 - Uses short randomized discovery delays to reduce rate-limiting.
 - Caps partial match scores at 60% and excludes partial records from market snapshots, salary signals, word clouds, and historical trends.
 - Resolves salary currency from the selected location (e.g., Malaysia → MYR) and extracts only explicitly matching currency amounts.
@@ -593,11 +630,15 @@ Step 2: Skill Match Score
 
 Step 3: Experience Match Score
   - Extract "N+ years" from the job description
-  - Compare it to the candidate's total_years
-  - Returns 1.0 (meets), 0.8 (1yr short), 0.5 (≤3yr short), or 0.2 (major gap)
+  - Identify relevant employment from job-title tokens, required technologies, and the closest target-role profile
+  - Experience score = relevant-years fit × 0.50
+                     + relevant role-scope alignment × 0.25
+                     + professionally evidenced technology alignment × 0.25
+  - Unrelated calendar experience cannot satisfy a target role by itself
 
 Step 4: Title Semantic Match
-  - get_similarity(job_title, f"{career_level} Developer")
+  - Compare the job title with selected target roles and actual employment titles
+  - Use the closest real title; do not synthesize a generic "<level> Developer" proxy
 
 Step 5: Final Weighted Score
   overall = (skill_score × 0.60) + (title_sim × 0.20) + (exp_score × 0.20)
@@ -817,21 +858,26 @@ Edge: researcher → writer → END
 ### `app.py` — Streamlit Frontend
 **Role:** Provides the interactive dashboard and delegates the core workflow to `CareerAnalysisPipeline`.
 
-**Analysis flow triggered by "🚀 Run Analysis":**
+**Analysis flow triggered by "Analyze resume and market":**
 1. Create an isolated `runtime/sessions/<session-id>/` workspace and save the upload under a generated filename.
 2. Call `CareerAnalysisPipeline.run_resume_market_analysis()` with Streamlit status updates.
 3. Store the returned `resume_text`, `resume_profile`, `matches`, `roadmap`, market snapshot/history, and dependency chain in session state.
 4. Render charts, job matches, the roadmap, the cover letter, resume tailoring, and the mock interview tabs.
 
-**8 dashboard tabs:**
+The interface uses a responsive two-surface layout: the sidebar contains upload and target controls, while the main canvas uses spacious two-column evidence rows, progressive-disclosure profile sections, task-grouped navigation, and readable job cards. The full comparison table is available on demand. Subtle entrance motion is disabled automatically when the operating system requests reduced motion. Optional camera dependencies are imported only when camera feedback is enabled.
+
+**6 task-oriented workspaces:**
 
 | Tab | Content |
 |---|---|
-| 📊 Market Analysis | Skill radar chart + market keyword word cloud |
-| 💼 Job Matches | Ranked match table + AI Resume Tailor with PDF export |
-| 🎓 Learning Roadmap | Skill-by-skill curriculum with resources and timelines |
-| ✍️ AI Cover Letter | Agentic letter generator (LangGraph) with a download button |
-| 🎤 Mock Interview | Full voice/camera interview simulator with scoring |
+| Profile insights | Skill distribution and verified market-demand visuals |
+| Job matches | Spacious recommendation cards, employer/listing provenance, filters, and optional comparison table |
+| Growth plan | Nested learning-roadmap and skill-graph views |
+| Applications | Nested cover-letter and resume-lab views |
+| Interview | Voice interview simulator with optional, lazily loaded camera feedback |
+| Market insights | Salary, demand, snapshots, and location-aware currency insights from verified jobs |
+
+See [System Improvement Roadmap](docs/SYSTEM_IMPROVEMENT_ROADMAP.md) for the prioritized reliability, feature, and architecture plan.
 
 ---
 
@@ -854,6 +900,7 @@ Runs the same shared `CareerAnalysisPipeline` headlessly, then writes timestampe
 ### `.env` — Secrets
 ```bash
 GROQ_API_KEY=gsk_...       # Required for all LLM features
+CAREERCOMPASS_ALLOW_MODEL_DOWNLOAD=0  # Default: never download embeddings implicitly
 ```
 
 ### `config.py` — Global Settings

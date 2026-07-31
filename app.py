@@ -4,6 +4,7 @@ A Streamlit-based dashboard for the Resume Analyzer system.
 """
 
 import os
+import re
 import uuid
 from dotenv import load_dotenv
 
@@ -11,6 +12,8 @@ load_dotenv()
 # 1. Suppress TensorFlow/Keras Warnings immediately
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3' 
 os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+os.environ['USE_TF'] = '0'  # The embedding stack uses PyTorch; avoid importing TensorFlow/Keras.
+os.environ['TRANSFORMERS_NO_ADVISORY_WARNINGS'] = '1'
 server_groq_key = os.getenv("GROQ_API_KEY", "")
 
 import streamlit as st
@@ -19,6 +22,7 @@ import time
 from pathlib import Path
 import shutil
 import json
+from html import escape
 from datetime import datetime
 from utils.session_runtime import SessionRuntimePaths
 from utils.audio import read_audio_bytes, wav_duration_seconds
@@ -52,14 +56,6 @@ except ImportError as e:
     st.error(f"Error importing core modules: {e}")
     st.stop()
 
-# Optional camera imports (graceful fallback)
-try:
-    from streamlit_webrtc import webrtc_streamer, WebRtcMode
-    from core.camera_stream import InterviewVideoProcessor, is_camera_supported
-    CAMERA_FEATURE_AVAILABLE = is_camera_supported()
-except ImportError:
-    CAMERA_FEATURE_AVAILABLE = False
-
 # --- PAGE CONFIGURATION ---
 st.set_page_config(
     page_title="CareerCompass AI",
@@ -67,6 +63,34 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+
+@st.cache_resource(show_spinner=False)
+def load_camera_runtime():
+    """Load optional camera dependencies only after the user enables the feature."""
+    try:
+        from streamlit_webrtc import webrtc_streamer, WebRtcMode
+        from core.camera_stream import (
+            InterviewVideoProcessor,
+            camera_support_reason,
+            is_camera_supported,
+        )
+        available = is_camera_supported()
+        return {
+            'available': available,
+            'reason': camera_support_reason() if not available else '',
+            'streamer': webrtc_streamer,
+            'mode': WebRtcMode,
+            'processor': InterviewVideoProcessor,
+        }
+    except ImportError:
+        return {
+            'available': False,
+            'reason': 'Camera analysis dependencies are not installed.',
+            'streamer': None,
+            'mode': None,
+            'processor': None,
+        }
 
 # --- SESSION STATE INITIALIZATION ---
 if 'analysis_complete' not in st.session_state:
@@ -90,32 +114,411 @@ if 'last_audio' not in st.session_state:
 # --- CUSTOM CSS STYLING ---
 st.markdown("""
     <style>
-    .main { padding-top: 1rem; }
-    
-    /* Fix for Metric Cards in Dark Mode */
+    :root {
+        color-scheme: light dark;
+        --cc-primary: #7067e8;
+        --cc-primary-strong: #574fd1;
+        --cc-accent: #1f9d73;
+        --cc-warm: #d99018;
+        --cc-radius-sm: 10px;
+        --cc-radius: 14px;
+        --cc-radius-lg: 22px;
+        --cc-line: color-mix(in srgb, CanvasText 12%, transparent);
+        --cc-line-strong: color-mix(in srgb, CanvasText 19%, transparent);
+        --cc-surface: color-mix(in srgb, Canvas 95%, CanvasText 5%);
+        --cc-surface-soft: color-mix(in srgb, Canvas 97%, CanvasText 3%);
+        --cc-shadow: 0 16px 44px rgba(15, 23, 42, 0.08);
+        --cc-shadow-soft: 0 8px 24px rgba(15, 23, 42, 0.055);
+    }
+    html { scroll-behavior: smooth; }
+    body, [data-testid="stAppViewContainer"], [data-testid="stSidebar"] {
+        font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    ::selection { background: color-mix(in srgb, var(--cc-primary) 28%, transparent); }
+    [data-testid="stAppViewContainer"] {
+        background:
+            radial-gradient(circle at 88% -8%, rgba(112, 103, 232, 0.11), transparent 30rem),
+            radial-gradient(circle at 3% 48%, rgba(31, 157, 115, 0.055), transparent 24rem),
+            Canvas;
+    }
+    [data-testid="stHeader"] { background: transparent; }
+    [data-testid="stAppDeployButton"] { display: none; }
+    .block-container {
+        max-width: 1280px;
+        padding: 2rem 2rem 6rem;
+    }
+    .block-container > [data-testid="stVerticalBlock"] {
+        gap: 1.15rem;
+    }
+    [data-testid="stSidebar"] {
+        border-right: 1px solid var(--cc-line);
+        background: Canvas;
+    }
+    [data-testid="stSidebarUserContent"] {
+        padding-top: 1.25rem;
+    }
+    .cc-brand {
+        padding: 0.25rem 0 0.65rem;
+    }
+    .cc-brand-head {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+    }
+    .cc-brand-mark {
+        display: inline-flex;
+        width: 2.45rem;
+        height: 2.45rem;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        border-radius: 12px;
+        color: white;
+        font-size: 1.15rem;
+        background: linear-gradient(145deg, var(--cc-primary), #8d66d9);
+        box-shadow: 0 9px 24px rgba(87, 79, 209, 0.24);
+    }
+    .cc-brand h2 { margin: 0; font-size: 1.16rem; letter-spacing: -0.02em; }
+    .cc-brand p { margin: 0.7rem 0 0; opacity: 0.62; font-size: 0.82rem; line-height: 1.5; }
+    .cc-sidebar-note {
+        margin: 0.9rem 0 0;
+        padding: 0.75rem 0.85rem;
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius-sm);
+        color: color-mix(in srgb, CanvasText 68%, transparent);
+        font-size: 0.76rem;
+        line-height: 1.45;
+        background: color-mix(in srgb, Canvas 86%, transparent);
+    }
+    .cc-hero {
+        position: relative;
+        overflow: hidden;
+        padding: clamp(1.75rem, 4vw, 3.2rem);
+        margin-bottom: 1.1rem;
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius-lg);
+        background:
+            linear-gradient(135deg, color-mix(in srgb, var(--cc-primary) 9%, var(--cc-surface)), var(--cc-surface));
+        box-shadow: var(--cc-shadow);
+        animation: cc-rise 420ms cubic-bezier(.2,.8,.2,1) both;
+    }
+    .cc-hero::after {
+        content: "";
+        position: absolute;
+        width: 17rem;
+        height: 17rem;
+        right: -8rem;
+        top: -9rem;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--cc-primary) 15%, transparent);
+        filter: blur(2px);
+        pointer-events: none;
+    }
+    .cc-hero > * { position: relative; z-index: 1; }
+    .cc-hero-compact { padding-top: 2rem; padding-bottom: 2rem; }
+    .cc-trust-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-top: 1.25rem;
+    }
+    .cc-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.38rem 0.66rem;
+        border: 1px solid var(--cc-line);
+        border-radius: 999px;
+        color: color-mix(in srgb, CanvasText 72%, transparent);
+        background: color-mix(in srgb, Canvas 76%, transparent);
+        font-size: 0.75rem;
+        font-weight: 650;
+    }
+    .cc-chip-dot {
+        width: 0.38rem;
+        height: 0.38rem;
+        border-radius: 50%;
+        background: var(--cc-accent);
+    }
+    .cc-jump-nav {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin: 0 0 1.2rem;
+        color: color-mix(in srgb, CanvasText 54%, transparent);
+        font-size: 0.76rem;
+    }
+    .cc-jump-nav > span { margin-right: 0.15rem; font-weight: 650; }
+    .cc-jump-nav a {
+        padding: 0.38rem 0.65rem;
+        border: 1px solid var(--cc-line);
+        border-radius: 999px;
+        color: color-mix(in srgb, CanvasText 75%, transparent) !important;
+        background: var(--cc-surface-soft);
+        text-decoration: none !important;
+        font-weight: 650;
+        transition: border-color 140ms ease, color 140ms ease, transform 140ms ease;
+    }
+    .cc-jump-nav a:hover {
+        transform: translateY(-1px);
+        border-color: color-mix(in srgb, var(--cc-primary) 50%, var(--cc-line));
+        color: CanvasText !important;
+    }
+    .cc-kicker {
+        color: var(--cc-primary);
+        font-size: 0.72rem;
+        font-weight: 750;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+    }
+    .cc-hero h1 {
+        max-width: 880px;
+        margin: 0.55rem 0 0.7rem;
+        font-size: clamp(2rem, 4vw, 3.25rem);
+        line-height: 1.07;
+        letter-spacing: -0.045em;
+    }
+    .cc-hero p { margin: 0; max-width: 790px; font-size: 1rem; opacity: 0.7; line-height: 1.68; }
+    .cc-feature-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.8rem;
+        margin: 0.8rem 0 1.5rem;
+    }
+    .cc-feature-card {
+        min-height: 132px;
+        padding: 1rem 1.05rem;
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius);
+        background: var(--cc-surface-soft);
+        box-shadow: var(--cc-shadow-soft);
+        animation: cc-rise 420ms cubic-bezier(.2,.8,.2,1) both;
+    }
+    .cc-feature-card:nth-child(2) { animation-delay: 65ms; }
+    .cc-feature-card:nth-child(3) { animation-delay: 130ms; }
+    .cc-feature-index {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.7rem;
+        height: 1.7rem;
+        margin-bottom: 0.7rem;
+        border-radius: 50%;
+        color: var(--cc-primary);
+        background: color-mix(in srgb, var(--cc-primary) 13%, transparent);
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+    .cc-feature-card h3 { margin: 0 0 0.35rem; font-size: 0.94rem; }
+    .cc-feature-card p { margin: 0; opacity: 0.63; font-size: 0.82rem; line-height: 1.5; }
+    .cc-section-note {
+        margin: -0.25rem 0 1rem;
+        opacity: 0.62;
+        font-size: 0.88rem;
+        line-height: 1.55;
+    }
+    .cc-section-intro {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        margin: 1.35rem 0 0.8rem;
+    }
+    .cc-section-intro h2 { margin: 0; font-size: 1.45rem; letter-spacing: -0.025em; }
+    .cc-section-intro p { margin: 0.3rem 0 0; max-width: 720px; opacity: 0.62; font-size: 0.86rem; }
+    .cc-insight-card {
+        padding: 1rem 1.1rem;
+        border-left: 3px solid var(--cc-primary);
+        border-radius: 0 var(--cc-radius-sm) var(--cc-radius-sm) 0;
+        background: color-mix(in srgb, var(--cc-primary) 6%, var(--cc-surface-soft));
+        color: color-mix(in srgb, CanvasText 78%, transparent);
+        line-height: 1.65;
+    }
+    .cc-match-heading {
+        margin: 0;
+        font-size: 1.08rem;
+        line-height: 1.35;
+        letter-spacing: -0.018em;
+    }
+    .cc-match-company {
+        margin: 0.3rem 0 0;
+        color: color-mix(in srgb, CanvasText 76%, transparent);
+        font-weight: 700;
+    }
+    .cc-match-meta {
+        margin: 0.32rem 0 0;
+        color: color-mix(in srgb, CanvasText 56%, transparent);
+        font-size: 0.78rem;
+        line-height: 1.55;
+    }
+    .cc-match-note {
+        display: inline-flex;
+        margin-top: 0.7rem;
+        padding: 0.26rem 0.5rem;
+        border: 1px solid var(--cc-line);
+        border-radius: 999px;
+        color: color-mix(in srgb, CanvasText 62%, transparent);
+        background: var(--cc-surface-soft);
+        font-size: 0.7rem;
+        font-weight: 650;
+    }
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        border-color: var(--cc-line) !important;
+        border-radius: var(--cc-radius) !important;
+        background: color-mix(in srgb, var(--cc-surface-soft) 86%, transparent);
+        box-shadow: var(--cc-shadow-soft);
+    }
+    h1, h2, h3 { letter-spacing: -0.025em; }
+    h2 { margin-top: 1.65rem; }
+    [data-testid="stForm"] {
+        padding: 1rem;
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius);
+        background: var(--cc-surface-soft);
+    }
     div[data-testid="stMetric"] {
-        background-color: #262730; /* Dark grey background */
-        border: 1px solid #464b59; /* Slightly lighter border */
-        padding: 15px;
-        border-radius: 10px;
-        box-shadow: 2px 2px 5px rgba(0,0,0,0.3);
+        min-height: 112px;
+        padding: 1.05rem 1.1rem;
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius);
+        background: var(--cc-surface-soft);
+        box-shadow: var(--cc-shadow-soft);
+        transition: border-color 160ms ease, transform 160ms ease, background 160ms ease;
     }
-    
-    /* Force text color inside metrics to be readable just in case */
-    div[data-testid="stMetric"] > div {
-        color: #ffffff !important;
+    div[data-testid="stMetric"]:hover {
+        transform: translateY(-2px);
+        border-color: color-mix(in srgb, var(--cc-primary) 42%, var(--cc-line));
+        background: color-mix(in srgb, var(--cc-primary) 5%, var(--cc-surface-soft));
     }
-    
-    /* Button Styling */
-    .stButton>button { 
+    div[data-testid="stMetric"] label {
+        opacity: 0.58;
+        font-size: 0.76rem;
+        letter-spacing: 0.025em;
+    }
+    div[data-testid="stMetricValue"] { letter-spacing: -0.035em; }
+    [data-testid="stExpander"] {
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius);
+        overflow: hidden;
+        background: color-mix(in srgb, var(--cc-surface-soft) 82%, transparent);
+        transition: border-color 160ms ease, background 160ms ease;
+    }
+    [data-testid="stExpander"]:hover { border-color: var(--cc-line-strong); }
+    [data-testid="stFileUploaderDropzone"] {
+        border: 1px dashed color-mix(in srgb, var(--cc-primary) 42%, var(--cc-line));
+        border-radius: var(--cc-radius);
+        background: color-mix(in srgb, var(--cc-primary) 4%, transparent);
+    }
+    [data-baseweb="input"] > div,
+    [data-baseweb="textarea"] > div,
+    [data-baseweb="select"] > div {
+        border-color: var(--cc-line) !important;
+        border-radius: var(--cc-radius-sm) !important;
+        background: color-mix(in srgb, Canvas 88%, transparent) !important;
+        transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+    [data-baseweb="input"] > div:focus-within,
+    [data-baseweb="textarea"] > div:focus-within,
+    [data-baseweb="select"] > div:focus-within {
+        border-color: color-mix(in srgb, var(--cc-primary) 70%, var(--cc-line)) !important;
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--cc-primary) 15%, transparent) !important;
+    }
+    .stButton > button, .stDownloadButton > button {
         width: 100%; 
-        border-radius: 8px; 
-        font-weight: bold; 
-        height: 3em;
+        min-height: 2.8rem;
+        border-radius: var(--cc-radius-sm);
+        font-weight: 700;
+        transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
     }
-    
-    /* Status Box */
-    .success-box { padding: 1rem; background-color: #1e4030; color: #66ff99; border-radius: 5px; margin-bottom: 1rem; }
+    .stButton > button:hover, .stDownloadButton > button:hover {
+        transform: translateY(-1px);
+        border-color: color-mix(in srgb, var(--cc-primary) 55%, var(--cc-line));
+        box-shadow: 0 8px 22px rgba(87, 79, 209, 0.15);
+    }
+    .stButton > button:focus-visible, .stDownloadButton > button:focus-visible {
+        outline: 3px solid color-mix(in srgb, var(--cc-primary) 28%, transparent);
+        outline-offset: 2px;
+    }
+    [data-testid="stBaseButton-primary"] {
+        border: 0;
+        background: linear-gradient(135deg, var(--cc-primary-strong), var(--cc-primary));
+        box-shadow: 0 9px 24px rgba(87, 79, 209, 0.18);
+    }
+    [data-baseweb="tab-list"] {
+        position: sticky;
+        top: 0.65rem;
+        z-index: 20;
+        gap: 0.2rem;
+        overflow-x: auto;
+        padding: 0.45rem;
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius);
+        background: color-mix(in srgb, Canvas 88%, transparent);
+        box-shadow: 0 8px 26px rgba(15, 23, 42, 0.07);
+        backdrop-filter: blur(14px);
+    }
+    [data-baseweb="tab"] {
+        flex: 0 0 auto;
+        border-radius: 9px;
+        min-height: 2.65rem;
+        padding-left: 1rem;
+        padding-right: 1rem;
+        color: color-mix(in srgb, CanvasText 62%, transparent);
+        font-size: 0.83rem;
+        font-weight: 650;
+    }
+    [data-baseweb="tab"][aria-selected="true"] {
+        color: CanvasText;
+        background: color-mix(in srgb, var(--cc-primary) 12%, transparent);
+    }
+    [data-testid="stAlert"] {
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius);
+        box-shadow: none;
+    }
+    [data-testid="stDataFrame"], [data-testid="stDataEditor"] {
+        overflow: hidden;
+        border: 1px solid var(--cc-line);
+        border-radius: var(--cc-radius);
+    }
+    [data-testid="stProgress"] > div > div { border-radius: 999px; }
+    [data-testid="stProgress"] > div > div > div {
+        background: linear-gradient(90deg, var(--cc-primary-strong), var(--cc-primary));
+    }
+    hr { margin: 1.65rem 0; opacity: 0.25; }
+    @keyframes cc-rise {
+        from { opacity: 0; transform: translateY(8px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+    @media (max-width: 900px) {
+        .cc-feature-grid { grid-template-columns: 1fr; }
+        .cc-feature-card { min-height: auto; }
+        .block-container { padding-left: 1.2rem; padding-right: 1.2rem; }
+    }
+    @media (max-width: 700px) {
+        [data-testid="stSidebar"] {
+            background: Canvas !important;
+            box-shadow: 18px 0 45px rgba(0, 0, 0, 0.28);
+        }
+        .block-container { padding: 0.9rem 0.85rem 4rem; }
+        .cc-hero { padding: 1.4rem; border-radius: 18px; }
+        .cc-hero h1 { font-size: 2rem; }
+        .cc-trust-row { gap: 0.35rem; }
+        .cc-chip { font-size: 0.7rem; }
+        .cc-jump-nav > span { width: 100%; }
+        .cc-section-intro { display: block; }
+        div[data-testid="stMetric"] { min-height: 92px; }
+        [data-baseweb="tab-list"] { top: 0.35rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        html { scroll-behavior: auto; }
+        *, *::before, *::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+        }
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -145,6 +548,137 @@ def safe_json_parse(data):
             return {}
     
     return {}
+
+
+JOB_QUALITY = {
+    'verified_job_page': {
+        'label': 'Verified full posting',
+        'badge': '● Verified',
+        'confidence': 'High confidence',
+        'explanation': 'The full job page and structured JobPosting data were retrieved.',
+    },
+    'search_snippet_partial': {
+        'label': 'Partial search snippet',
+        'badge': '◐ Partial',
+        'confidence': 'Limited confidence',
+        'explanation': 'The job page blocked or failed retrieval. Matching uses the search snippet and is capped at 60%.',
+    },
+    'synthetic_demo': {
+        'label': 'Demo data',
+        'badge': '○ Demo',
+        'confidence': 'Not market evidence',
+        'explanation': 'A synthetic example is shown only when no usable live result is available.',
+    },
+}
+
+COMPANY_IDENTITY = {
+    'schema_org': {
+        'label': 'Verified on the job page',
+        'short': 'Page verified',
+    },
+    'job_board_listing': {
+        'label': 'Published on the job-board listing card',
+        'short': 'Listing verified',
+    },
+    'page_visible_metadata': {
+        'label': 'Recovered from visible job-page metadata',
+        'short': 'Page metadata',
+    },
+    'search_result_title': {
+        'label': 'Recovered from the search-result title',
+        'short': 'Search title',
+    },
+    'search_snippet': {
+        'label': 'Recovered from the search snippet',
+        'short': 'Search snippet',
+    },
+    'url_slug': {
+        'label': 'Inferred from the public job URL',
+        'short': 'URL inferred',
+    },
+    'legacy_candidate': {
+        'label': 'Supplied by the discovery result',
+        'short': 'Discovery result',
+    },
+    'synthetic': {
+        'label': 'Synthetic demo employer',
+        'short': 'Demo',
+    },
+    'not_disclosed': {
+        'label': 'The employer was not disclosed in accessible evidence',
+        'short': 'Not disclosed',
+    },
+}
+
+
+def job_quality_details(match):
+    """Return readable listing provenance for tables, filters, and detail panels."""
+    quality = match.get('data_quality', 'unknown')
+    return JOB_QUALITY.get(quality, {
+        'label': 'Unknown source quality',
+        'badge': '? Unknown',
+        'confidence': 'Unknown confidence',
+        'explanation': 'No provenance metadata was supplied for this result.',
+    })
+
+
+def company_identity_details(match):
+    """Explain where an employer name came from without overstating certainty."""
+    company_value = str(match.get('company') or '').strip().lower()
+    source = match.get('company_source') or (
+        'legacy_candidate'
+        if company_value not in {
+            '', 'unknown', 'unknown company', 'n/a', 'employer not disclosed',
+        }
+        else 'not_disclosed'
+    )
+    details = COMPANY_IDENTITY.get(source, COMPANY_IDENTITY['not_disclosed'])
+    confidence = float(
+        match.get(
+            'company_confidence',
+            0.5 if source == 'legacy_candidate' else 0.0,
+        )
+        or 0.0
+    )
+    return {
+        **details,
+        'source': source,
+        'confidence': confidence,
+        'confidence_percent': round(confidence * 100),
+        'is_inferred': bool(match.get('company_inferred', False)),
+    }
+
+
+def readable_partial_reason(reason):
+    if not reason:
+        return ''
+    reason_map = {
+        'http_403': 'The job board refused automated page access (HTTP 403).',
+        'http_429': 'The job board rate-limited page access (HTTP 429).',
+        'request_failed_after_retry': 'The page remained unreachable after one retry.',
+        'missing_schema_org_job_posting': 'The page did not expose a complete structured job posting.',
+        'incomplete_job_page': 'The retrieved page did not contain a complete job description.',
+    }
+    if reason.startswith('domain_circuit_open_after_http_'):
+        return 'Further requests to this blocked job-board domain were skipped for this run.'
+    if reason.startswith('http_5'):
+        return 'The job board had a server error after one retry.'
+    return reason_map.get(reason, reason.replace('_', ' ').capitalize() + '.')
+
+
+def format_experience_duration(years):
+    years = float(years or 0)
+    if years < 1:
+        months = max(1, round(years * 12))
+        return f"{months} month{'s' if months != 1 else ''}"
+    return f"{years:g} year{'s' if years != 1 else ''}"
+
+
+def clean_editor_text(value):
+    """Normalize empty data-editor cells without turning NaN into profile evidence."""
+    if value is None or (not isinstance(value, (list, dict)) and pd.isna(value)):
+        return ''
+    return str(value).strip()
 
 def save_uploaded_file(uploadedfile, uploads_dir: Path):
     """Helper to save uploaded file to disk so parser can read it."""
@@ -245,13 +779,19 @@ session_paths = SessionRuntimePaths.create(st.session_state['runtime_session_id'
 
 # --- SIDEBAR ---
 with st.sidebar:
-    st.image("https://cdn-icons-png.flaticon.com/512/3135/3135715.png", width=80)
-    st.title("CareerCompass")
-    st.markdown("**Intelligent Resume & Market Gap Analyzer**")
+    st.markdown("""
+        <div class="cc-brand">
+            <div class="cc-brand-head">
+                <div class="cc-brand-mark">🧭</div>
+                <h2>CareerCompass AI</h2>
+            </div>
+            <p>A private workspace for evidence-backed career decisions.</p>
+        </div>
+    """, unsafe_allow_html=True)
     st.divider()
-    
+
     # 1. API Configuration
-    with st.expander("⚙️ Configuration", expanded=True):
+    with st.expander("AI writing settings", expanded=False):
         groq_key = st.text_input(
             "Groq API Key", 
             value="",
@@ -267,33 +807,79 @@ with st.sidebar:
             st.info("AI writing and interview features require a Groq key; local analysis still works.")
 
     # 2. Resume Upload
-    st.subheader("1. Upload Resume")
-    uploaded_file = st.file_uploader("Upload PDF/DOCX", type=['pdf', 'docx', 'txt'])
+    st.subheader("1. Add your resume")
+    uploaded_file = st.file_uploader(
+        "Upload your resume",
+        type=['pdf', 'docx', 'txt'],
+        help="PDF, DOCX, or TXT. Files remain inside this browser session's local runtime folder.",
+    )
     
     # 3. Search Parameters
-    st.subheader("2. Job Preferences")
+    st.subheader("2. Set your target")
     default_keywords = "Data Scientist, Machine Learning Engineer"
-    keywords_input = st.text_area("Job Keywords", value=default_keywords, help="Comma separated job titles")
-    location_input = st.text_input("Location", value="Malaysia")
+    keywords_input = st.text_area(
+        "Target roles",
+        value=default_keywords,
+        help="Separate multiple job titles with commas.",
+        height=92,
+    )
+    location_input = st.text_input(
+        "Search location",
+        value="Malaysia",
+        help="Market salary currency follows this location (for example, Malaysia uses MYR).",
+    )
     
     st.divider()
-    run_btn = st.button("🚀 Run Analysis", type="primary")
+    run_btn = st.button(
+        "Analyze resume and market",
+        type="primary",
+        use_container_width=True,
+        disabled=uploaded_file is None,
+        help="Upload a resume to begin." if uploaded_file is None else "Build your profile and scan the selected market.",
+    )
+
+    st.markdown(
+        '<div class="cc-sidebar-note">Resume files and generated artifacts stay inside this local, session-isolated workspace.</div>',
+        unsafe_allow_html=True,
+    )
     
     if st.session_state['analysis_complete']:
-        st.success("✅ System Ready")
+        st.success("Workspace ready")
 
 # --- MAIN LOGIC ---
 
 # Header
 if not st.session_state['analysis_complete']:
-    st.title("👋 Welcome to Career Compass AI! \nYour Intelligent Resume & Market Gap Analyzer ")
     st.markdown("""
-    Upload your resume to get started. This tool will:
-    1. **Analyze** your skills and experience.
-    2. **Scan** the live job market for opportunities.
-    3. **Identify** skill gaps.
-    4. **Generate** a learning roadmap and cover letters.
-    """)
+        <section class="cc-hero">
+            <div class="cc-kicker">Career intelligence, grounded in evidence</div>
+            <h1>Make your next career move with clarity.</h1>
+            <p>Transform your resume into a verified professional profile, compare it with live
+            opportunities, and turn the most important gaps into a practical plan.</p>
+            <div class="cc-trust-row">
+                <span class="cc-chip"><span class="cc-chip-dot"></span> Local-first</span>
+                <span class="cc-chip"><span class="cc-chip-dot"></span> Evidence-backed</span>
+                <span class="cc-chip"><span class="cc-chip-dot"></span> Human-verifiable</span>
+            </div>
+        </section>
+        <section class="cc-feature-grid" aria-label="CareerCompass workflow">
+            <article class="cc-feature-card">
+                <span class="cc-feature-index">01</span>
+                <h3>Understand your profile</h3>
+                <p>Review your employment timeline, professional evidence, technical depth, and role readiness.</p>
+            </article>
+            <article class="cc-feature-card">
+                <span class="cc-feature-index">02</span>
+                <h3>Read the market clearly</h3>
+                <p>Compare job fit while keeping verified pages, partial snippets, and demo data distinct.</p>
+            </article>
+            <article class="cc-feature-card">
+                <span class="cc-feature-index">03</span>
+                <h3>Act on what matters</h3>
+                <p>Prioritize gaps, build a learning path, tailor documents, and practise interviews.</p>
+            </article>
+        </section>
+    """, unsafe_allow_html=True)
 
 active_api_key = groq_key.strip() or server_groq_key
 
@@ -339,6 +925,9 @@ if run_btn:
             if len(result['jobs']) > 0:
                 status.update(label="✅ Analysis Complete!", state="complete", expanded=False)
                 st.session_state['analysis_complete'] = True
+                # Start the dashboard on a clean render instead of leaving the
+                # pre-analysis landing content above the completed workspace.
+                st.rerun()
             else:
                 status.update(label="❌ No jobs found. Try different keywords.", state="error")
                 st.error("No jobs found for these keywords. Please try broader terms.")
@@ -351,6 +940,32 @@ if st.session_state['analysis_complete']:
     roadmap = st.session_state['roadmap']
     data_provenance = st.session_state.get('data_provenance', {})
 
+    candidate_name = escape(str(profile.get('contact_info', {}).get('name') or 'Candidate'))
+    profile_status = (
+        "Profile verified" if profile.get('verification_status') == 'user_verified'
+        else "Ready for review"
+    )
+    verified_jobs = int(data_provenance.get('verified_jobs', 0) or 0)
+    partial_jobs = int(data_provenance.get('partial_jobs', 0) or 0)
+    st.markdown(f"""
+        <section class="cc-hero cc-hero-compact">
+            <div class="cc-kicker">Your career workspace</div>
+            <h1>{candidate_name}</h1>
+            <p>Review the evidence behind your profile, then move through matches, market signals,
+            skill priorities, and application preparation.</p>
+            <div class="cc-trust-row">
+                <span class="cc-chip"><span class="cc-chip-dot"></span> {profile_status}</span>
+                <span class="cc-chip">{verified_jobs} verified job page{'s' if verified_jobs != 1 else ''}</span>
+                <span class="cc-chip">{partial_jobs} provisional snippet{'s' if partial_jobs != 1 else ''}</span>
+            </div>
+        </section>
+        <nav class="cc-jump-nav" aria-label="Dashboard sections">
+            <span>Jump to</span>
+            <a href="#profile-overview">Profile overview</a>
+            <a href="#career-tools">Career tools</a>
+        </nav>
+    """, unsafe_allow_html=True)
+
     if data_provenance.get('synthetic_jobs', 0):
         st.warning(
             "⚠️ No verified job pages were available. Current matches use clearly labelled "
@@ -362,15 +977,69 @@ if st.session_state['analysis_complete']:
             "labelled Partial snippet, have scores capped at 60%, and are excluded from market trends."
         )
     
-    st.divider()
-    st.header("👤 Your Professional Profile")
+    st.markdown('<div id="profile-overview"></div>', unsafe_allow_html=True)
+    st.header("Professional profile", divider="violet")
+    st.markdown(
+        '<p class="cc-section-note">Working years remain a factual employment-timeline metric. The displayed professional level also uses verified role responsibilities, technologies used at work, and demonstrated impact.</p>',
+        unsafe_allow_html=True,
+    )
+
+    experience_info = profile.get('experience', {}) if isinstance(profile.get('experience', {}), dict) else {}
+    maturity = experience_info.get('professional_maturity', {})
+    components = maturity.get('components', {})
+    technical_depth = maturity.get('technical_depth', {})
+    years = float(experience_info.get('total_years', 0) or 0)
+    evidence_col1, evidence_col2 = st.columns(2)
+    evidence_col1.metric("Total working years", f"{years:g}")
+    evidence_col2.metric(
+        "Timeline level",
+        experience_info.get(
+            'timeline_seniority_level',
+            experience_info.get('seniority_level', 'N/A'),
+        ),
+    )
+    evidence_col3, evidence_col4 = st.columns(2)
+    evidence_col3.metric(
+        "Hybrid career level",
+        profile.get('career_level', maturity.get('level', 'N/A')),
+        delta=f"{maturity.get('overall_score', 0):g}/100 maturity",
+        delta_color="off",
+    )
+    evidence_col4.metric(
+        "Technical depth",
+        f"{components.get('technical_depth', 0):g}/100",
+        delta=technical_depth.get('label', 'Evidence not yet calculated'),
+        delta_color="off",
+    )
+
+    if components:
+        with st.expander("Professional maturity evidence", expanded=False):
+            st.caption("Deterministic weighting: timeline 45% · role scope 25% · work-evidenced technology 20% · impact 10%")
+            component_labels = {
+                'timeline': 'Timeline',
+                'role_scope': 'Role scope',
+                'technical_depth': 'Technical depth',
+                'impact': 'Demonstrated impact',
+            }
+            component_items = list(component_labels.items())
+            for row_start in range(0, len(component_items), 2):
+                component_columns = st.columns(2)
+                for component_column, (component_key, component_label) in zip(
+                    component_columns, component_items[row_start:row_start + 2]
+                ):
+                    component_score = float(components.get(component_key, 0) or 0)
+                    component_column.metric(component_label, f"{component_score:g}/100")
+                    component_column.progress(min(max(component_score, 0), 100) / 100)
+            st.markdown("**Why this level was assigned**")
+            for explanation in maturity.get('explanations', []):
+                st.markdown(f"- {explanation}")
 
     completeness = profile.get('profile_completeness', {})
     if completeness:
         completion_score = completeness.get('score', 0)
-        st.subheader("Profile Completeness")
+        st.subheader("Profile completeness")
         st.progress(min(max(completion_score, 0), 100) / 100)
-        st.caption(f"{completion_score}/100 — based on contact details, employment timeline, achievements, skill evidence, and professional links")
+        st.caption(f"{completion_score}/100 · contact details · employment timeline · achievements · skill evidence · professional links")
         if completeness.get('missing_items'):
             with st.expander("Improve profile completeness"):
                 for item in completeness['missing_items']:
@@ -378,8 +1047,9 @@ if st.session_state['analysis_complete']:
 
     target_profiles = profile.get('target_role_profiles', [])
     if target_profiles:
-        st.subheader("Target-Role Readiness")
-        target_columns = st.columns(min(len(target_profiles), 3))
+        st.subheader("Target-role readiness")
+        st.caption("Readiness combines relevant employment history with evidenced skills for each selected role.")
+        target_columns = st.columns(min(len(target_profiles), 2))
         for index, role_profile in enumerate(target_profiles):
             with target_columns[index % len(target_columns)]:
                 st.metric(
@@ -391,23 +1061,37 @@ if st.session_state['analysis_complete']:
                 st.caption(f"Role-specific level: {role_profile.get('role_level', 'N/A')}")
                 if role_profile.get('matched_skills'):
                     st.caption(f"Matched: {', '.join(role_profile['matched_skills'][:5])}")
+                if role_profile.get('readiness_breakdown'):
+                    with st.expander("Readiness evidence"):
+                        for label, value in role_profile['readiness_breakdown'].items():
+                            st.caption(f"{label.replace('_', ' ').title()}: {value:g}/100")
 
     employment_history = profile.get('employment_history', [])
     if employment_history:
-        st.subheader("Professional Timeline")
+        st.subheader("Professional timeline")
+        st.caption(f"{len(employment_history)} employment records detected · expand each role to review the evidence")
         for job in employment_history:
             title = f"{job.get('role', 'Unknown Role')} · {job.get('company', 'Unknown Company')}"
             with st.expander(
                 f"{title} — {job.get('start_date', '?')} to {job.get('end_date', '?')}"
             ):
+                timeline_col1, timeline_col2 = st.columns(2)
+                timeline_col1.metric("Duration", format_experience_duration(job.get('duration_years', 0)))
+                timeline_col2.metric("Role scope", f"{job.get('role_scope_score', 0):g}/100")
+                timeline_col3, timeline_col4 = st.columns(2)
+                timeline_col3.metric("Impact", f"{job.get('impact_score', 0):g}/100")
+                timeline_col4.metric("Tech evidence", f"{job.get('technology_evidence_score', 0):g}/100")
                 st.caption(
-                    f"{job.get('duration_years', 0)} years · extraction confidence "
-                    f"{job.get('confidence', 0):.0%}"
+                    f"{job.get('start_date', '?')} → {job.get('end_date', '?')} · "
+                    f"{job.get('employment_type', 'full_time').replace('_', ' ').title()} · "
+                    f"extraction confidence {job.get('confidence', 0):.0%}"
                 )
                 if job.get('skills_used'):
                     st.markdown(f"**Skills evidenced:** {', '.join(job['skills_used'])}")
                 for responsibility in job.get('responsibilities', [])[:5]:
                     st.markdown(f"- {responsibility}")
+    else:
+        st.warning("No employment timeline was detected. Open the profile editor below to add your roles and dates.")
 
     with st.expander("✏️ Review and correct extracted profile"):
         st.caption("Corrections immediately refresh job matching, skill gaps, and learning recommendations.")
@@ -425,12 +1109,19 @@ if st.session_state['analysis_complete']:
                 'Start': job.get('start_date', ''),
                 'End': job.get('end_date', ''),
                 'Duration Years': job.get('duration_years', 0),
+                'Skills Used': ', '.join(job.get('skills_used', [])),
+                'Responsibilities / Achievements': ' | '.join(
+                    job.get('responsibilities', []) or job.get('achievements', [])
+                ),
             }
             for job in employment_history
         ]
         history_frame = pd.DataFrame(
             history_rows,
-            columns=['Role', 'Company', 'Start', 'End', 'Duration Years'],
+            columns=[
+                'Role', 'Company', 'Start', 'End', 'Duration Years',
+                'Skills Used', 'Responsibilities / Achievements',
+            ],
         )
 
         with st.form("profile_verification_form"):
@@ -456,6 +1147,18 @@ if st.session_state['analysis_complete']:
                 use_container_width=True,
                 hide_index=True,
                 key="verified_employment_history",
+                column_config={
+                    'Skills Used': st.column_config.TextColumn(
+                        'Skills Used',
+                        help='Comma-separated technologies used in this dated role.',
+                        width='large',
+                    ),
+                    'Responsibilities / Achievements': st.column_config.TextColumn(
+                        'Responsibilities / Achievements',
+                        help='Separate responsibility or achievement statements with | or a new line.',
+                        width='large',
+                    ),
+                },
             )
             verified_skills_text = st.text_area(
                 "Verified skills (comma separated)",
@@ -481,26 +1184,61 @@ if st.session_state['analysis_complete']:
             updated_experience.update({
                 'total_years': float(verified_years),
                 'seniority_level': analyzer.seniority_from_years(float(verified_years)),
+                'timeline_seniority_level': analyzer.seniority_from_years(float(verified_years)),
                 'career_stage': analyzer._determine_career_stage(float(verified_years)),
                 'calculation_source': 'user_verified',
-                'career_level_basis': 'working_years',
+                'career_level_basis': 'hybrid_professional_evidence',
             })
-            updated_profile['career_level'] = updated_experience['seniority_level']
-            updated_profile['career_stage'] = updated_experience['career_stage']
-            updated_profile['career_level_basis'] = 'working_years'
 
             revised_history = []
             for row_index, row in enumerate(edited_history.to_dict('records')):
-                if not any(str(value).strip() for value in row.values()):
+                role_text = clean_editor_text(row.get('Role'))
+                company_text = clean_editor_text(row.get('Company'))
+                start_text = clean_editor_text(row.get('Start'))
+                end_text = clean_editor_text(row.get('End'))
+                skills_text = clean_editor_text(row.get('Skills Used'))
+                responsibility_text = clean_editor_text(
+                    row.get('Responsibilities / Achievements')
+                )
+                duration_value = row.get('Duration Years')
+                duration_years = (
+                    0.0 if duration_value is None or pd.isna(duration_value)
+                    else float(duration_value)
+                )
+                if not any([
+                    role_text, company_text, start_text, end_text,
+                    skills_text, responsibility_text, duration_years,
+                ]):
                     continue
                 previous = employment_history[row_index] if row_index < len(employment_history) else {}
+                skills_used = [
+                    skill.strip() for skill in skills_text.split(',')
+                    if skill.strip()
+                ]
+                responsibilities = [
+                    item.strip() for item in re.split(r'\s*(?:\||\n|;)\s*', responsibility_text)
+                    if item.strip()
+                ]
+                achievements = [
+                    item for item in responsibilities
+                    if re.search(r'\d+(?:\.\d+)?%|\b\d+[KMB]\+?\b|[$€£]\s?\d+', item, re.IGNORECASE)
+                ]
                 revised_history.append({
                     **previous,
-                    'role': str(row.get('Role', '')).strip() or 'Unknown Role',
-                    'company': str(row.get('Company', '')).strip() or 'Unknown Company',
-                    'start_date': str(row.get('Start', '')).strip(),
-                    'end_date': str(row.get('End', '')).strip(),
-                    'duration_years': float(row.get('Duration Years') or 0),
+                    'role': role_text or 'Unknown Role',
+                    'company': company_text or 'Unknown Company',
+                    'start_date': start_text,
+                    'end_date': end_text,
+                    'duration_years': duration_years,
+                    'start_year': analyzer._year_from_token(
+                        start_text, datetime.now().year
+                    ),
+                    'end_year': analyzer._year_from_token(
+                        end_text, datetime.now().year
+                    ),
+                    'skills_used': list(dict.fromkeys(skills_used)),
+                    'responsibilities': responsibilities,
+                    'achievements': achievements,
                     'confidence': 1.0,
                     'verification_status': 'user_verified',
                 })
@@ -513,6 +1251,11 @@ if st.session_state['analysis_complete']:
             updated_profile['total_skills'] = sum(
                 len(items) for items in updated_profile['skills_by_category'].values()
             )
+            updated_profile = analyzer.recompute_professional_experience(
+                updated_profile,
+                st.session_state.get('resume_text', ''),
+            )
+            updated_experience = updated_profile['experience']
             diversity = analyzer._analyze_skill_diversity(updated_profile['skills_by_category'])
             updated_profile['skill_diversity'] = diversity
             updated_profile['strengths'] = analyzer._derive_strengths(
@@ -569,294 +1312,355 @@ if st.session_state['analysis_complete']:
             st.success("Profile corrections saved and dependent analysis refreshed.")
             st.rerun()
     
-    # === AI-GENERATED SUMMARY ===
+    st.markdown(
+        '<div class="cc-section-intro"><div><h2>Supporting profile evidence</h2>'
+        '<p>Open only the detail you need. The primary readiness signals remain visible above.</p>'
+        '</div></div>',
+        unsafe_allow_html=True,
+    )
     if profile.get('profile_summary'):
-        st.info(f"**🎯 AI Analysis**\n\n{profile['profile_summary']}")
-    
-    st.markdown("###")  # Spacer
-    # Top Stats Row
-    col1, col2, col3, col4 = st.columns(4)
-    exp = profile.get('experience', {})
-    years = exp.get('total_years', 0) if isinstance(exp, dict) else 0
-    
-    with col1: 
-        career_level = profile.get('career_level', 'N/A')
-        st.metric(
-            "Career Level",
-            career_level,
-            delta=f"Based on {years} working year{'s' if years != 1 else ''}",
-            delta_color="off",
+        st.markdown(
+            f'<div class="cc-insight-card"><strong>Profile interpretation</strong><br>'
+            f'{escape(str(profile["profile_summary"]))}</div>',
+            unsafe_allow_html=True,
         )
-    
-    with col2:
-        st.metric("Experience", f"{years} Year{'s' if years != 1 else ''}")
-    
-    with col3: 
-        total_skills = profile.get('total_skills', 0)
-        st.metric("Skills Identified", total_skills)
-    
-    with col4: 
-        jobs_count = len(matches) if matches else 0
-        st.metric("Jobs Analyzed", jobs_count)
 
-    st.divider()
-    if profile.get('skill_diversity'):
-        diversity = profile['skill_diversity']
-        
-        st.subheader("🎨 Skill Profile Analysis")
-        
-        col_a, col_b = st.columns([2, 1])
-        
-        with col_a:
-            st.markdown(f"""
-            **Profile Type:** {diversity.get('profile_type', 'N/A')}
-            
-            **Analysis:**
-            - Total Skills: {diversity.get('total_skills', 0)}
-            - Skill Categories: {diversity.get('num_categories', 0)}
-            - Avg Skills per Category: {diversity.get('avg_skills_per_category', 0)}
-            - Strongest Domain: {diversity.get('strongest_category', 'N/A')}
-            
-            **Insight:** {diversity.get('recommendation', 'Continue developing your skillset.')}
-            """)
-        
-        with col_b:
-            # Visual indicator
-            profile_type = diversity.get('profile_type', '')
-            if 'Full-Stack' in profile_type or 'Generalist' in profile_type:
-                st.success("🌐 **Full-Stack Profile**\nBroad technical expertise")
-            elif 'Specialist' in profile_type or 'Expert' in profile_type:
-                st.info("🎯 **Specialist Profile**\nDeep domain expertise")
-            elif 'Balanced' in profile_type:
-                st.success("⚖️ **Balanced Profile**\nGood breadth & depth")
-            else:
-                st.warning("🌱 **Growing Profile**\nBuilding foundation")
-
-        evidenced_skills = [
-            item
-            for category in profile.get('skills_by_category', {}).values()
-            for item in category
-            if isinstance(item, dict) and item.get('evidence')
-        ]
+    diversity = profile.get('skill_diversity', {})
+    evidenced_skills = [
+        item
+        for category in profile.get('skills_by_category', {}).values()
+        for item in category
+        if isinstance(item, dict) and item.get('evidence')
+    ]
+    with st.expander("Skills and professional evidence", expanded=False):
+        if diversity:
+            skill_left, skill_right = st.columns(2)
+            skill_left.metric("Profile type", diversity.get('profile_type', 'N/A'))
+            skill_left.metric("Strongest domain", diversity.get('strongest_category', 'N/A'))
+            skill_right.metric("Skills identified", diversity.get('total_skills', 0))
+            skill_right.metric("Skill categories", diversity.get('num_categories', 0))
+            st.caption(diversity.get('recommendation', 'Continue developing your skill set.'))
         if evidenced_skills:
-            with st.expander("🔎 View skill evidence, recency, and professional duration"):
+            evidence_rows = [
+                {
+                    'Skill': skill.get('skill'),
+                    'Evidence confidence': round(skill.get('evidence_confidence', 0) * 100),
+                    'Professional years': skill.get('professional_years', 0),
+                    'Strongest evidence': (
+                        skill.get('evidence', [{}])[0].get('type', 'resume mention')
+                        .replace('_', ' ').title()
+                    ),
+                }
                 for skill in sorted(
                     evidenced_skills,
                     key=lambda item: item.get('evidence_confidence', 0),
                     reverse=True,
-                )[:20]:
-                    st.markdown(
-                        f"**{skill.get('skill')}** — confidence "
-                        f"{skill.get('evidence_confidence', 0):.0%}, "
-                        f"{skill.get('professional_years', 0)} professional years"
-                    )
-                    for evidence in skill.get('evidence', [])[:2]:
-                        if evidence.get('type') == 'employment':
-                            st.caption(
-                                f"Employment: {evidence.get('role')} at {evidence.get('company')} "
-                                f"({evidence.get('date_range')})"
-                            )
-                        else:
-                            st.caption(
-                                f"{evidence.get('type', 'resume mention').replace('_', ' ').title()}: "
-                                f"{evidence.get('context', 'User verified skill')[:160]}"
-                            )
-    
-    st.divider()
-    
-    # === STRENGTHS & ACHIEVEMENTS ===
-    col_left, col_right = st.columns(2)
-    
-    with col_left:
-        st.subheader("💪 Key Strengths")
-        if profile.get('strengths'):
-            for idx, strength in enumerate(profile['strengths'], 1):
-                st.markdown(f"{idx}. {strength}")
-        else:
-            st.info("Continue building your professional portfolio")
-    
-    with col_right:
-        st.subheader("🏆 Achievements Detected")
-        achievements = profile.get('achievements', [])
-        if achievements:
-            metric_achievements = [a for a in achievements if 'metric' in a]
-            recognition_achievements = [a for a in achievements if 'type' == 'recognition']
-            
-            st.metric("Quantifiable Results", len(metric_achievements))
-            st.metric("Recognitions", len(recognition_achievements))
-            
-            # Show top 3 achievements
-            if metric_achievements:
-                with st.expander("📊 View Top Achievements"):
-                    for i, achievement in enumerate(metric_achievements[:3], 1):
-                        st.markdown(f"**{i}.** {achievement.get('metric', 'N/A')}")
-                        st.caption(achievement.get('context', '')[:150] + "...")
-        else:
-            st.info("Add quantifiable achievements to strengthen your resume (e.g., 'Increased performance by 40%')")
-    
-    st.divider()
-    
-    # === CONTACT & DIGITAL PRESENCE ===
-    st.subheader("📞 Contact & Digital Presence")
-    
-    contact_col1, contact_col2, contact_col3 = st.columns(3)
-    
-    contact_info = profile.get('contact_info', {})
-    
-    with contact_col1:
-        email = contact_info.get('email')
-        if email:
-            st.markdown(f"**Email:** {email}")
-        else:
-            st.caption("No email detected")
-    
-    with contact_col2:
-        phone = contact_info.get('phone')
-        if phone:
-            st.markdown(f"**Phone:** {phone}")
-        else:
-            st.caption("No phone detected")
-    
-    with contact_col3:
-        links = contact_info.get('links', [])
-        if links:
-            st.markdown("**Links:**")
-            for link in links:
-                link_type = link.get('type', 'Link')
-                link_url = link.get('url', '#')
-                st.markdown(f"- [{link_type}]({link_url})")
-        else:
-            st.caption("No portfolio links detected")
-    
-    st.divider()
-    
-    # === RECOMMENDATIONS ===
-    recommendations = profile.get('recommendations', [])
-    if recommendations:
-        st.subheader("💡 Personalized Recommendations")
-        
-        for rec in recommendations:
-            priority = rec.get('priority', 'Medium')
-            category = rec.get('category', 'General')
-            suggestion = rec.get('suggestion', '')
-            reasoning = rec.get('reasoning', '')
-            
-            # Color-code by priority
-            if priority == 'High':
-                st.error(f"**🔴 {priority} Priority - {category}**")
-            elif priority == 'Medium':
-                st.warning(f"**🟡 {priority} Priority - {category}**")
+                )[:20]
+            ]
+            st.dataframe(
+                pd.DataFrame(evidence_rows),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    'Evidence confidence': st.column_config.ProgressColumn(
+                        min_value=0, max_value=100, format='%d%%'
+                    ),
+                },
+            )
+
+    with st.expander("Strengths and demonstrated impact", expanded=False):
+        strengths_col, impact_col = st.columns(2)
+        with strengths_col:
+            st.markdown("**Key strengths**")
+            strengths = profile.get('strengths', [])
+            if strengths:
+                for strength in strengths:
+                    st.markdown(f"- {strength}")
             else:
-                st.info(f"**🟢 {priority} Priority - {category}**")
-            
-            st.markdown(f"**Suggestion:** {suggestion}")
-            st.caption(f"*Why?* {reasoning}")
-            st.markdown("")  # Spacer
+                st.caption("No strong evidence pattern was detected yet.")
+        with impact_col:
+            st.markdown("**Achievements**")
+            achievements = profile.get('achievements', [])
+            if achievements:
+                for achievement in achievements[:5]:
+                    st.markdown(
+                        f"- {achievement.get('metric') or achievement.get('context', 'Achievement evidence')}"
+                    )
+            else:
+                st.caption("Add quantified outcomes to strengthen impact evidence.")
 
-    st.markdown("###")  # Spacer
+    with st.expander("Contact details and next actions", expanded=False):
+        contact_info = profile.get('contact_info', {})
+        contact_col, action_col = st.columns([1, 2])
+        with contact_col:
+            st.markdown("**Contact and links**")
+            st.write(contact_info.get('email') or 'Email not detected')
+            st.write(contact_info.get('phone') or 'Phone not detected')
+            for link in contact_info.get('links', []):
+                st.markdown(f"[{link.get('type', 'Profile')}]({link.get('url', '#')})")
+        with action_col:
+            st.markdown("**Prioritized next actions**")
+            recommendations = profile.get('recommendations', [])
+            if recommendations:
+                for rec in recommendations:
+                    st.markdown(
+                        f"**{rec.get('priority', 'Medium')} · {rec.get('category', 'General')}** — "
+                        f"{rec.get('suggestion', '')}"
+                    )
+                    st.caption(rec.get('reasoning', ''))
+            else:
+                st.caption("No additional profile corrections are currently recommended.")
 
-    # Tabs
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
-        "📊 Market Analysis", 
-        "💼 Job Matches", 
-        "🎓 Learning Roadmap", 
-        "✍️ AI Cover Letter",
-        "🎤 Mock Interview",
-        "📈 Market Intelligence",
-        "🗺️ Skill Graph",
-        "🧪 Resume Lab",
+    st.markdown('<div id="career-tools"></div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="cc-section-intro"><div><h2>Career tools</h2><p>Move from evidence to action without losing your place in the profile review.</p></div></div>',
+        unsafe_allow_html=True,
+    )
+
+    # Task-oriented navigation keeps related tools together without crowding one row.
+    tab1, tab2, growth_area, applications_area, tab5, tab6 = st.tabs([
+        "Profile insights",
+        "Job matches",
+        "Growth plan",
+        "Applications",
+        "Interview",
+        "Market insights",
     ])
+    with growth_area:
+        tab3, tab7 = st.tabs(["Learning roadmap", "Skill graph"])
+    with applications_area:
+        tab4, tab8 = st.tabs(["Cover letter", "Resume lab"])
     
     # === TAB 1: PROFILE ===
     with tab1:
         col1, col2 = st.columns([1, 1])
         with col1:
-            st.subheader("Your Skill Distribution")
-            if os.path.exists("output/visual_skill_radar.png"):
-                st.image("output/visual_skill_radar.png", caption="Skill Radar Chart")
+            st.subheader("Skill distribution")
+            skill_radar_path = session_paths.output / "visual_skill_radar.png"
+            if skill_radar_path.exists():
+                st.image(str(skill_radar_path), caption="Skill Radar Chart")
             else:
                 st.info("Not enough data for Radar Chart.")
                 
         with col2:
-            st.subheader("Market Demand Heatmap")
-            if os.path.exists("output/visual_market_wordcloud.png"):
-                st.image("output/visual_market_wordcloud.png", caption="Trending Keywords")
+            st.subheader("Verified market demand")
+            market_wordcloud_path = session_paths.output / "visual_market_wordcloud.png"
+            if market_wordcloud_path.exists():
+                st.image(str(market_wordcloud_path), caption="Trending Keywords")
+            else:
+                st.info("A market word cloud appears when verified full job pages are available.")
                 
     # === TAB 2: JOB MATCHES ===
     with tab2:
-        st.subheader("Top Opportunities")
+        st.header("Job matches", divider="violet")
+        st.caption("Compare fit and listing reliability together. Verified postings rank ahead of provisional snippets.")
         
         if matches:
-            # 1. Display DataFrame (Existing code)
+            verified_count = sum(m.get('data_quality') == 'verified_job_page' for m in matches)
+            partial_count = sum(m.get('data_quality') == 'search_snippet_partial' for m in matches)
+            demo_count = sum(m.get('data_quality') == 'synthetic_demo' for m in matches)
+            live_matches = [
+                match for match in matches
+                if match.get('data_quality') != 'synthetic_demo'
+            ]
+            identified_company_count = sum(
+                company_identity_details(match)['source'] != 'not_disclosed'
+                for match in live_matches
+            )
+            quality_col1, quality_col2 = st.columns(2)
+            quality_col1.metric("Verified postings", verified_count, help="Complete full job pages")
+            quality_col2.metric("Provisional snippets", partial_count, help="Page access was blocked or incomplete")
+            quality_col3, quality_col4 = st.columns(2)
+            quality_col3.metric("Demo examples", demo_count, help="Synthetic fallback; not a live vacancy")
+            quality_col4.metric(
+                "Employers identified",
+                f"{identified_company_count}/{len(live_matches)}",
+                help="Live employer names recovered from structured pages, listing cards, search evidence, or public URLs; demo records are excluded",
+            )
+
+            with st.expander("What does listing quality mean?"):
+                st.markdown("""
+                | Listing quality | What was retrieved | How to use it |
+                |---|---|---|
+                | **● Verified** | Complete structured job posting | Suitable for matching and market intelligence |
+                | **◐ Partial** | Search-result snippet only | Provisional match; score capped at 60%; excluded from market statistics |
+                | **○ Demo** | Synthetic example | Product demonstration only; never treated as market evidence |
+                """)
+
+            filter_col1, filter_col2 = st.columns([1, 2])
+            with filter_col1:
+                quality_filter = st.selectbox(
+                    "Listing quality",
+                    ["All listings", "Verified only", "Partial only", "Demo only"],
+                )
+            with filter_col2:
+                minimum_score = st.slider(
+                    "Minimum match score",
+                    min_value=0,
+                    max_value=100,
+                    value=0,
+                    step=5,
+                    format="%d%%",
+                )
+
+            quality_filter_map = {
+                "Verified only": "verified_job_page",
+                "Partial only": "search_snippet_partial",
+                "Demo only": "synthetic_demo",
+            }
+            selected_quality = quality_filter_map.get(quality_filter)
+            visible_matches = [
+                match for match in matches
+                if (not selected_quality or match.get('data_quality') == selected_quality)
+                and match.get('overall_score', 0) * 100 >= minimum_score
+            ]
+
             df_data = []
-            for i, m in enumerate(matches):
+            for m in visible_matches:
                 skill_match = m.get('skill_match', {})
                 missing = skill_match.get('missing_required', [])
+                quality = job_quality_details(m)
+                company_identity = company_identity_details(m)
                 df_data.append({
-                    "ID": i, # Add ID for selection
-                    "Score": f"{m.get('overall_score', 0):.0%}",
-                    "Company": m.get('company', 'N/A'),
-                    "Title": m.get('job_title', 'N/A'),
-                    "Data": {
-                        "verified_job_page": "Verified page",
-                        "search_snippet_partial": "Partial snippet",
-                        "synthetic_demo": "Demo",
-                    }.get(m.get('data_quality'), "Unknown"),
-                    "Missing": ", ".join(missing[:3])
+                    "Match": round(m.get('overall_score', 0) * 100),
+                    "Listing quality": quality['badge'],
+                    "Role": m.get('job_title', 'N/A'),
+                    "Company": m.get('company') or 'Employer not disclosed',
+                    "Employer evidence": company_identity['short'],
+                    "Location": m.get('location', 'N/A'),
+                    "Source": m.get('source', 'Unknown'),
+                    "Top skill gaps": ", ".join(missing[:3]) or "No major gaps detected",
+                    "Job page": m.get('url') if m.get('url') not in ('', '#') else None,
                 })
-            
-            st.dataframe(pd.DataFrame(df_data), use_container_width=True, hide_index=True)
+
+            if visible_matches:
+                st.subheader("Recommended roles")
+                st.caption("Employer evidence is shown separately from listing quality so inferred identities remain transparent.")
+                for match in visible_matches[:5]:
+                    quality = job_quality_details(match)
+                    company_identity = company_identity_details(match)
+                    company_name = match.get('company') or 'Employer not disclosed'
+                    matched_skills = [
+                        item.get('skill', '')
+                        for item in match.get('skill_match', {}).get('matched_required', [])
+                        if isinstance(item, dict) and item.get('skill')
+                    ]
+                    missing_skills = match.get('skill_match', {}).get('missing_required', [])
+                    company_confidence_note = (
+                        f" · {company_identity['confidence_percent']}% confidence"
+                        if company_identity['confidence'] else ""
+                    )
+                    with st.container(border=True):
+                        role_col, score_col = st.columns([4, 1])
+                        with role_col:
+                            st.markdown(
+                                f'<h3 class="cc-match-heading">{escape(str(match.get("job_title", "Role")))}</h3>'
+                                f'<div class="cc-match-company">{escape(str(company_name))}</div>'
+                                f'<div class="cc-match-meta">{escape(str(match.get("location", "Location not stated")))} · '
+                                f'{escape(str(match.get("source", "Source not stated")))} · {escape(quality["label"])}</div>'
+                                f'<span class="cc-match-note">Employer: {escape(company_identity["short"])}'
+                                f'{company_confidence_note}</span>',
+                                unsafe_allow_html=True,
+                            )
+                            if matched_skills:
+                                st.caption(f"Matched skills: {', '.join(matched_skills[:5])}")
+                            st.caption(
+                                f"Priority gaps: {', '.join(missing_skills[:4]) or 'No major gaps detected'}"
+                            )
+                        with score_col:
+                            st.metric("Match", f"{match.get('overall_score', 0):.0%}")
+                            st.caption(quality['badge'])
+                            if match.get('score_capped'):
+                                st.caption("Score capped at 60%")
+                            if match.get('url') not in ('', '#', None):
+                                st.link_button("Open job", match['url'])
+
+                        with st.expander("View evidence and score breakdown"):
+                            st.caption(company_identity['label'])
+                            st.caption(quality['explanation'])
+                            partial_detail = readable_partial_reason(match.get('partial_reason'))
+                            if partial_detail:
+                                st.warning(partial_detail)
+                            detail_col1, detail_col2, detail_col3 = st.columns(3)
+                            detail_col1.metric("Skill fit", f"{match.get('skill_match', {}).get('score', 0):.0%}")
+                            detail_col2.metric("Title fit", f"{match.get('title_match', {}).get('score', 0):.0%}")
+                            detail_col3.metric("Experience fit", f"{match.get('experience_match', {}).get('score', 0):.0%}")
+
+                with st.expander("Compare all matching roles in a table", expanded=False):
+                    st.dataframe(
+                        pd.DataFrame(df_data),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Match": st.column_config.ProgressColumn(
+                                "Match",
+                                help="Overall fit from skills, title, and experience",
+                                min_value=0,
+                                max_value=100,
+                                format="%d%%",
+                            ),
+                            "Listing quality": st.column_config.TextColumn(
+                                help="Whether the full page, a search snippet, or demo data was used",
+                                width="medium",
+                            ),
+                            "Employer evidence": st.column_config.TextColumn(
+                                help="Where the displayed company name was recovered from",
+                                width="medium",
+                            ),
+                            "Role": st.column_config.TextColumn(width="large"),
+                            "Company": st.column_config.TextColumn(width="medium"),
+                            "Top skill gaps": st.column_config.TextColumn(width="large"),
+                            "Job page": st.column_config.LinkColumn(
+                                "Job page",
+                                display_text="Open role ↗",
+                            ),
+                        },
+                    )
+            else:
+                st.info("No roles match the current quality and score filters.")
 
             st.divider()
 
-            # 2. Resume Tailoring Section
-            st.subheader("🎨 AI Resume Tailor")
-            
-            # Select Job
-            job_list = [f"{m['company']} - {m['job_title']}" for m in matches]
-            selected_idx = st.selectbox("Select a job to tailor your resume for:", range(len(job_list)), format_func=lambda x: job_list[x])
-            
-            if st.button("✨ Generate Tailored Resume PDF"):
-                target_job = matches[selected_idx]
-                
-                # API Key Check
-                active_key = active_api_key
-                if not active_key:
-                    st.error("API Key required.")
-                    st.stop()
+            with st.expander("Create a tailored resume for a role", expanded=False):
+                st.caption("Choose a role, review its evidence first, then generate an ATS-focused PDF.")
+                job_list = [f"{m['company']} — {m['job_title']}" for m in matches]
+                selected_idx = st.selectbox(
+                    "Target role",
+                    range(len(job_list)),
+                    format_func=lambda x: job_list[x],
+                )
 
-                with st.status("Processing...", expanded=True) as status:
-                    status.write("📝 Rewriting resume content (Llama 3)...")
-                    
-                    # 1. Tailor Content
-                    tailored_data = tailor_resume(
-                        st.session_state['resume_profile'], 
-                        # Pass a string representation of the job
-                        f"{target_job['job_title']} at {target_job['company']}. Skills: {target_job.get('raw_text', '')}",
-                        active_key
-                    )
-                    
-                    status.write("📄 Rendering PDF...")
-                    
-                    # 2. Generate PDF
-                    pdf_bytes = create_resume_pdf(tailored_data)
-                    
-                    status.update(label="Done!", state="complete", expanded=False)
+                if st.button("Generate tailored resume PDF", type="primary"):
+                    target_job = matches[selected_idx]
+                    active_key = active_api_key
+                    if not active_key:
+                        st.error("A Groq API key is required for AI resume tailoring.")
+                        st.stop()
 
-                    # 3. Download Button
-                    st.success(f"Resume tailored for {target_job['company']}!")
-                    st.download_button(
-                        label="📥 Download Tailored Resume (.pdf)",
-                        data=pdf_bytes,
-                        file_name=f"Resume_{target_job['company']}.pdf",
-                        mime="application/pdf"
-                    )
+                    with st.status("Tailoring resume...", expanded=True) as status:
+                        status.write("Rewriting resume content for the selected evidence")
+                        tailored_data = tailor_resume(
+                            st.session_state['resume_profile'],
+                            f"{target_job['job_title']} at {target_job['company']}. Skills: {target_job.get('raw_text', '')}",
+                            active_key,
+                        )
+                        status.write("Rendering the PDF")
+                        pdf_bytes = create_resume_pdf(tailored_data)
+                        status.update(label="Tailored resume ready", state="complete", expanded=False)
+                        st.success(f"Resume tailored for {target_job['company']}.")
+                        st.download_button(
+                            label="Download tailored resume",
+                            data=pdf_bytes,
+                            file_name=f"Resume_{target_job['company']}.pdf",
+                            mime="application/pdf",
+                        )
         else:
             st.warning("No matches found.")
         
     # === TAB 3: ROADMAP ===
     with tab3:
-        st.subheader("Your Personalized AI Curriculum")
+        st.header("Learning roadmap", divider="violet")
+        st.caption("A dependency-aware plan built from the most important gaps in your current target market.")
         
         if roadmap and 'detailed_resources' in roadmap:
             for res in roadmap['detailed_resources']:
@@ -876,7 +1680,8 @@ if st.session_state['analysis_complete']:
 
     # === TAB 4: COVER LETTER ===
     with tab4:
-        st.subheader("AI Cover Letter Generator")
+        st.header("Cover letter", divider="violet")
+        st.caption("Draft from your verified profile and the selected job evidence, then review every claim before use.")
         
         if matches:
             # Dropdown to select job
@@ -941,8 +1746,8 @@ if st.session_state['analysis_complete']:
     
     # === TAB 5: ENHANCED MOCK INTERVIEW ===
     with tab5:
-        st.header("🎤 AI Mock Interviewer")
-        st.caption("Realistic, role-specific interview simulation with customizable focus and difficulty")
+        st.header("Mock interview", divider="violet")
+        st.caption("Practise a role-specific interview with adjustable focus, difficulty, speech feedback, and optional camera analytics.")
         
         active_key = active_api_key
         if not active_key:
@@ -975,6 +1780,16 @@ if st.session_state['analysis_complete']:
             st.session_state.show_session_report = False
         if 'session_report_data' not in st.session_state:
             st.session_state.session_report_data = None
+
+        camera_runtime = (
+            load_camera_runtime() if st.session_state.camera_enabled else None
+        )
+        camera_feature_available = bool(
+            camera_runtime and camera_runtime.get('available')
+        )
+        camera_unavailable_reason = (
+            camera_runtime.get('reason', '') if camera_runtime else ''
+        )
         
         interviewer = None
         if active_key:
@@ -1164,25 +1979,34 @@ if st.session_state['analysis_complete']:
             st.divider()
             
             # === CAMERA TOGGLE ===
-            st.subheader("📸 Step 3: Camera Monitoring (Optional)")
-            if CAMERA_FEATURE_AVAILABLE:
-                camera_toggle = st.toggle(
-                    "Enable Camera Monitoring",
-                    value=st.session_state.camera_enabled,
-                    help="Analyzes eye contact, posture, expressions, and fidgeting during your interview"
+            st.subheader("Step 3. Camera feedback (optional)")
+            camera_toggle = st.toggle(
+                "Enable camera feedback",
+                value=st.session_state.camera_enabled,
+                help="Loads optional camera dependencies and analyzes eye contact, posture, expressions, and fidgeting.",
+            )
+            st.session_state.camera_enabled = camera_toggle
+            if camera_toggle and camera_feature_available:
+                st.caption(
+                    "Camera feedback includes eye contact, posture, facial expression, "
+                    "fidgeting, and attention signals."
                 )
-                st.session_state.camera_enabled = camera_toggle
-                if camera_toggle:
-                    st.caption("📹 Camera will analyze: Eye contact • Posture • Facial expressions • Fidgeting • Attention")
-                else:
-                    st.caption("Interview scoring will use speech + content analysis only")
-            else:
+            elif camera_toggle:
                 st.info(
-                    "💡 Camera monitoring unavailable. Install compatible `mediapipe`, "
-                    "`opencv-python-headless`, and `streamlit-webrtc` versions; the MediaPipe "
-                    "build must provide the Solutions Face Mesh and Pose APIs."
+                    "Camera monitoring is optional and currently unavailable. The interview "
+                    "will continue with content and speech scoring."
                 )
+                with st.expander("Camera setup details"):
+                    st.code(camera_unavailable_reason or "No compatible camera backend was detected.")
+                    st.caption(
+                        "Install the pinned requirements. This project uses the MediaPipe "
+                        "Solutions Face Mesh and Pose APIs."
+                    )
                 st.session_state.camera_enabled = False
+            else:
+                st.caption(
+                    "Camera libraries stay unloaded. Interview scoring will use content and speech only."
+                )
             
             st.divider()
             
@@ -1437,12 +2261,12 @@ if st.session_state['analysis_complete']:
             
             with analytics_col:
                 # --- Camera Feed ---
-                if st.session_state.camera_enabled and CAMERA_FEATURE_AVAILABLE:
+                if st.session_state.camera_enabled and camera_feature_available:
                     st.markdown("##### 📸 Camera Monitor")
-                    ctx = webrtc_streamer(
+                    ctx = camera_runtime['streamer'](
                         key="interview-camera",
-                        mode=WebRtcMode.SENDRECV,
-                        video_processor_factory=InterviewVideoProcessor,
+                        mode=camera_runtime['mode'].SENDRECV,
+                        video_processor_factory=camera_runtime['processor'],
                         media_stream_constraints={"video": True, "audio": False},
                         async_processing=True,
                     )
@@ -1564,7 +2388,7 @@ if st.session_state['analysis_complete']:
                         
                         # 4. Camera metrics (if available)
                         camera_metrics = None
-                        if st.session_state.camera_enabled and CAMERA_FEATURE_AVAILABLE:
+                        if st.session_state.camera_enabled and camera_feature_available:
                             try:
                                 if 'ctx' in dir() and ctx and ctx.video_processor:
                                     camera_metrics = ctx.video_processor.get_session_summary()
@@ -1616,7 +2440,7 @@ if st.session_state['analysis_complete']:
                     
     # === TAB 6: MARKET INTELLIGENCE ===
     with tab6:
-        st.header("📈 Job Market Intelligence")
+        st.header("Market intelligence", divider="violet")
         st.caption("Real-time skill demand analysis with historical trend tracking")
         
         snapshot = st.session_state.get('market_snapshot', {})
@@ -1704,7 +2528,7 @@ if st.session_state['analysis_complete']:
     
     # === TAB 7: SKILL DEPENDENCY GRAPH ===
     with tab7:
-        st.header("🗺️ Skill Dependency Graph")
+        st.header("Skill dependency graph", divider="violet")
         st.caption("Knowledge-graph-style learning path with prerequisite chains and time estimates")
         
         dependency_chain = st.session_state.get('dependency_chain', {})
@@ -1769,7 +2593,7 @@ if st.session_state['analysis_complete']:
     
     # === TAB 8: RESUME LAB ===
     with tab8:
-        st.header("🧪 Resume Lab")
+        st.header("Resume lab", divider="violet")
         st.caption("Track and compare multiple resume versions — A/B experimentation for your career")
         
         optimizer = ResumeVersionOptimizer(storage_path=session_paths.resume_versions)

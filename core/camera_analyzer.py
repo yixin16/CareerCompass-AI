@@ -47,8 +47,14 @@ def is_camera_available() -> bool:
     except (ImportError, AttributeError) as exc:
         CAMERA_AVAILABLE = False
         CAMERA_UNAVAILABLE_REASON = str(exc)
-        logger.info(f"Camera analysis unavailable: {exc}")
+        logger.debug(f"Camera analysis unavailable: {exc}")
     return CAMERA_AVAILABLE
+
+
+def get_camera_unavailable_reason() -> str:
+    """Return a user-facing diagnostic after camera support has been checked."""
+    is_camera_available()
+    return CAMERA_UNAVAILABLE_REASON
 
 
 class CameraAnalyzer:
